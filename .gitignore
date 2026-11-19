@@ -1,0 +1,7 @@
+models/
+data/processed/
+outputs/checkpoints/
+*.pyc
+__pycache__/
+.DS_Store
+venv/
