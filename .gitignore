@@ -1,5 +1,4 @@
 models/
-data/processed/
 data/nottingham/
 outputs/checkpoints/
 *.pyc
