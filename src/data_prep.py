@@ -115,14 +115,6 @@ def process_nottingham() -> Dict:
             if not raw_m:
                 continue
 
-            if raw_m[0].quarterLength < 4.0 or raw_m[0].paddingLeft > 0:
-                raw_m = raw_m[1:]
-
-            measures = [m for m in raw_m if abs(m.quarterLength - 4.0) < 1e-3]
-            if len(measures) < 8:
-                dropped_sections_length += 1
-                continue
-
             brackets = list(sc.recurse().getElementsByClass(spanner.RepeatBracket))
             m_to_bracket = {}
             for b in brackets:
@@ -130,14 +122,15 @@ def process_nottingham() -> Dict:
                 for el in b.getSpannedElements():
                     m_to_bracket[el] = b_num
 
-            sections = []
+            # Segment into sections based on repeat barlines and endings
+            raw_sections = []
             curr_sec = []
-            for i, m in enumerate(measures):
+            for i, m in enumerate(raw_m):
                 curr_sec.append(m)
                 is_boundary = False
                 b_num = m_to_bracket.get(m)
                 if b_num == "2":
-                    if i + 1 == len(measures) or m_to_bracket.get(measures[i+1]) != "2":
+                    if i + 1 == len(raw_m) or m_to_bracket.get(raw_m[i+1]) != "2":
                         is_boundary = True
                 elif b_num != "1":
                     rb = m.rightBarline
@@ -146,15 +139,23 @@ def process_nottingham() -> Dict:
                             is_boundary = True
                         elif hasattr(rb, "type") and rb.type in ("double", "final"):
                             is_boundary = True
-                    if not is_boundary and i + 1 < len(measures):
-                        next_lb = measures[i+1].leftBarline
+                    if not is_boundary and i + 1 < len(raw_m):
+                        next_lb = raw_m[i+1].leftBarline
                         if next_lb is not None and isinstance(next_lb, bar.Repeat) and next_lb.direction == "start":
                             is_boundary = True
-                if is_boundary or i == len(measures) - 1:
-                    sections.append(curr_sec)
+                if is_boundary or i == len(raw_m) - 1:
+                    raw_sections.append(curr_sec)
                     curr_sec = []
 
-            for sec in sections:
+            for sec in raw_sections:
+                if not sec:
+                    continue
+                # If section starts with a pickup measure (quarterLength < 4.0), drop pickup
+                if sec[0].quarterLength < 3.99:
+                    sec = sec[1:]
+                if not sec:
+                    continue
+
                 sec_brackets = set(m_to_bracket.get(m) for m in sec if m in m_to_bracket)
                 if "1" in sec_brackets and "2" in sec_brackets:
                     body = [m for m in sec if m_to_bracket.get(m) not in ("1", "2")]
@@ -367,17 +368,50 @@ def process_essen() -> Dict:
             raw_m = list(sc.getElementsByClass("Measure"))
         if not raw_m:
             continue
-        if raw_m[0].quarterLength < 4.0 or raw_m[0].paddingLeft > 0:
-            raw_m = raw_m[1:]
-        measures = [m for m in raw_m if abs(m.quarterLength - 4.0) < 1e-3]
-        if len(measures) < 8:
-            dropped_sections += 1
-            continue
-        if len(measures) in (8, 16, 24, 32):
-            for k in range(0, len(measures), 8):
-                candidate_windows.append(measures[k:k+8])
-        else:
-            dropped_sections += 1
+        brackets = list(sc.recurse().getElementsByClass(spanner.RepeatBracket))
+        m_to_bracket = {}
+        for b in brackets:
+            b_num = str(b.number)
+            for el in b.getSpannedElements():
+                m_to_bracket[el] = b_num
+
+        raw_sections = []
+        curr = []
+        for i, m in enumerate(raw_m):
+            curr.append(m)
+            is_boundary = False
+            b_num = m_to_bracket.get(m)
+            if b_num == "2":
+                if i + 1 == len(raw_m) or m_to_bracket.get(raw_m[i+1]) != "2":
+                    is_boundary = True
+            elif b_num != "1":
+                rb = m.rightBarline
+                if rb is not None:
+                    if isinstance(rb, bar.Repeat) and rb.direction == "end":
+                        is_boundary = True
+                    elif hasattr(rb, "type") and rb.type in ("double", "final"):
+                        is_boundary = True
+                if not is_boundary and i + 1 < len(raw_m):
+                    next_lb = raw_m[i+1].leftBarline
+                    if next_lb is not None and isinstance(next_lb, bar.Repeat) and next_lb.direction == "start":
+                        is_boundary = True
+            if is_boundary or i == len(raw_m) - 1:
+                raw_sections.append(curr)
+                curr = []
+
+        for sec in raw_sections:
+            if not sec:
+                continue
+            if sec[0].quarterLength < 3.99:
+                sec = sec[1:]
+            if not sec:
+                continue
+            l = len(sec)
+            if l in (8, 16, 24, 32):
+                for k in range(0, l, 8):
+                    candidate_windows.append(sec[k:k+8])
+            else:
+                dropped_sections += 1
 
     valid_essen = []
     for chunk_m in candidate_windows:

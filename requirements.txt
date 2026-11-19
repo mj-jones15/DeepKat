@@ -1,6 +1,12 @@
+transformers==5.22.2
+trl==1.17.1
+peft==0.21.2
 music21
-trl
-transformers
-peft
 datasets
-torch
+accelerate
+numpy
+pandas
+tqdm
+matplotlib
+pytest
+huggingface_hub

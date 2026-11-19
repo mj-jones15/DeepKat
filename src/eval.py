@@ -110,3 +110,68 @@ def evaluate_model_on_melodies(
         "results": results
     }
     return summary
+
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--checkpoint", type=str, default=None, help="Adapter checkpoint to evaluate")
+    parser.add_argument("--split", type=str, default="test", choices=["test", "rl_train", "essen"], help="Melodies split to evaluate")
+    parser.add_argument("--dtype", type=str, default="float32", choices=["float32", "float16", "bfloat16"])
+    parser.add_argument("--temperature", type=float, default=0.7)
+    parser.add_argument("--limit", type=int, default=None, help="Limit number of melodies evaluated")
+    parser.add_argument("--out_csv", type=str, default=f"{OUTPUTS_DIR}/results.csv")
+    args = parser.parse_args()
+
+    device = get_device()
+    dtype = getattr(torch, args.dtype)
+    print(f"Eval script running on device: {device}, dtype: {dtype}")
+
+    from src.sft import prepare_tokenizer_and_model
+    tokenizer, model = prepare_tokenizer_and_model(device=device, dtype=dtype)
+    if args.checkpoint:
+        print(f"Loading adapter checkpoint from {args.checkpoint}...")
+        model = PeftModel.from_pretrained(model, args.checkpoint)
+        model.to(device)
+
+    if args.split == "essen":
+        melodies_file = os.path.join(PROCESSED_DIR, "essen_melodies.jsonl")
+    else:
+        melodies_file = os.path.join(PROCESSED_DIR, "melodies.jsonl")
+
+    with open(melodies_file) as f:
+        melodies = [json.loads(line) for line in f]
+
+    if args.split in ("test", "rl_train"):
+        melodies = [m for m in melodies if m.get("split") == args.split]
+
+    if args.limit:
+        melodies = melodies[:args.limit]
+
+    print(f"Evaluating {len(melodies)} melodies from {args.split}...")
+    summary = evaluate_model_on_melodies(
+        model=model,
+        tokenizer=tokenizer,
+        melodies=melodies,
+        two_shot_prefix="",
+        temperature=args.temperature,
+        max_new_tokens=265,
+        do_sample=True,
+        device=device
+    )
+
+    print("\n=== EVALUATION RESULTS ===")
+    print(f"Count:             {summary['count']}")
+    print(f"Mean rules reward: {summary['mean_rules_reward']:.4f}")
+    print(f"Format score:      {summary['mean_format']:.4f}")
+    print(f"Format-valid rate: {summary['format_valid_rate']:.4f}")
+    print(f"Range score:       {summary['mean_range']:.4f}")
+    print(f"Parallels score:   {summary['mean_parallels']:.4f}")
+    print(f"Melody score:      {summary['mean_melody']:.4f}")
+    print(f"Voice crossings:   {summary['mean_voice_crossing_rate']:.4f}")
+    print(f"Spacing rate:      {summary['mean_spacing_violations_rate']:.4f}")
+    print(f"Seconds/melody:    {summary['seconds_per_melody']:.2f} s")
+
+
+if __name__ == "__main__":
+    main()

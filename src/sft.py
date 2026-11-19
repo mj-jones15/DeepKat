@@ -122,6 +122,14 @@ def collate_fn(batch, pad_token_id: int):
     }
 
 
+def get_peak_memory_mb(device: torch.device) -> float:
+    if device.type == "cuda":
+        return torch.cuda.max_memory_allocated(device) / (1024 * 1024)
+    if device.type == "mps" and hasattr(torch.mps, "current_allocated_memory"):
+        return torch.mps.current_allocated_memory() / (1024 * 1024)
+    return 0.0
+
+
 def run_smoke_test(
     model,
     dataloader: DataLoader,
@@ -136,8 +144,10 @@ def run_smoke_test(
 
     if hasattr(torch.mps, "empty_cache"):
         torch.mps.empty_cache()
+    if torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats()
 
-    print(f"Starting {num_steps}-step SFT smoke test...")
+    print(f"Starting {num_steps}-step SFT smoke test on {device}...")
     data_iter = iter(dataloader)
 
     for step in range(num_steps):
@@ -158,17 +168,17 @@ def run_smoke_test(
 
         if torch.backends.mps.is_available():
             torch.mps.synchronize()
+        elif torch.cuda.is_available():
+            torch.cuda.synchronize()
 
         dur = time.time() - t0
         step_times.append(dur)
         losses.append(loss.item())
 
-        print(f"  Step {step + 1}/{num_steps}: loss = {loss.item():.4f}, time = {dur:.2f}s")
+        print(f"  Step {step + 1}/{num_steps}: loss = {loss.item():.4f}, time = {dur:.2f}s", flush=True)
 
     mean_sec_step = sum(step_times) / len(step_times)
-    peak_mem_mb = 0.0
-    if torch.backends.mps.is_available():
-        peak_mem_mb = torch.mps.current_allocated_memory() / (1024 * 1024)
+    peak_mem_mb = get_peak_memory_mb(device)
 
     return {
         "num_steps": num_steps,
@@ -313,12 +323,15 @@ def main():
     parser.add_argument("--micro_batch_size", type=int, default=2, help="Micro batch size")
     parser.add_argument("--grad_accum_steps", type=int, default=8, help="Gradient accumulation steps")
     parser.add_argument("--lr", type=float, default=2e-4, help="Learning rate")
+    parser.add_argument("--dtype", type=str, default="float32", choices=["float32", "float16", "bfloat16"], help="Model and tensor dtype")
+    parser.add_argument("--resume_from_checkpoint", type=str, default=None, help="Resume training from adapter directory")
     parser.add_argument("--subset", type=str, default="all", choices=["all", "base_only"], help="Use all augmented or unaugmented base windows")
     args = parser.parse_args()
 
     torch.manual_seed(SEED)
     device = get_device()
-    print(f"SFT script running on device: {device}")
+    dtype = getattr(torch, args.dtype)
+    print(f"SFT script running on device: {device}, dtype: {dtype}")
 
     # Load data
     with open(f"{PROCESSED_DIR}/bach_windows.jsonl") as f:
@@ -331,17 +344,21 @@ def main():
     val_data = [item for item in bach_data if item.get("split") == "val"]
     print(f"Dataset: {len(train_data)} train examples, {len(val_data)} val examples")
 
-    tokenizer, model = prepare_tokenizer_and_model(device=device)
+    tokenizer, model = prepare_tokenizer_and_model(device=device, dtype=dtype)
 
-    # Configure LoRA
-    lora_config = LoraConfig(
-        r=32,
-        lora_alpha=64,
-        target_modules=['q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj'],
-        modules_to_save=['embed_tokens', 'lm_head'],
-        task_type=TaskType.CAUSAL_LM
-    )
-    model = get_peft_model(model, lora_config)
+    # Configure LoRA or resume
+    if args.resume_from_checkpoint:
+        print(f"Resuming LoRA adapter from {args.resume_from_checkpoint}...")
+        model = PeftModel.from_pretrained(model, args.resume_from_checkpoint, is_trainable=True)
+    else:
+        lora_config = LoraConfig(
+            r=32,
+            lora_alpha=64,
+            target_modules=['q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj'],
+            modules_to_save=['embed_tokens', 'lm_head'],
+            task_type=TaskType.CAUSAL_LM
+        )
+        model = get_peft_model(model, lora_config)
     model.to(device)
 
     train_dataset = SFTDataset(train_data, tokenizer)

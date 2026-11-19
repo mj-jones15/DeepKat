@@ -32,30 +32,37 @@ PROCESSED_DIR = os.path.join(DATA_DIR, "processed")
 MODELS_DIR = os.path.join(PROJECT_ROOT, "models")
 OUTPUTS_DIR = os.path.join(PROJECT_ROOT, "outputs")
 
-# Safe MPS Configuration & PyTorch 2.15 Event Patch
-os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
-
-# On macOS Apple Silicon with PyTorch 2.15, torch.Event().record() inside
-# transformers DeferredStopCheck throws an NSInvalidArgumentException.
-# We wrap torch.Event safely at the Python runtime level without touching site-packages.
-if hasattr(torch, "Event"):
-    class SafeEvent:
-        def __init__(self, *args, **kwargs):
-            pass
-        def record(self, stream=None):
-            pass
-        def wait(self, stream=None):
-            pass
-        def query(self):
-            return True
-        def elapsed_time(self, end_event):
-            return 0.0
-        def synchronize(self):
-            if torch.backends.mps.is_available():
-                torch.mps.synchronize()
-    torch.Event = SafeEvent
+# Safe MPS Configuration & PyTorch 2.15 Event Patch (guarded strictly to Apple Silicon MPS)
+if torch.backends.mps.is_available() and not torch.cuda.is_available():
+    os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
+    if hasattr(torch, "Event"):
+        class SafeEvent:
+            """
+            On macOS Apple Silicon with PyTorch 2.15, torch.Event().record() inside
+            transformers DeferredStopCheck throws an NSInvalidArgumentException.
+            We wrap torch.Event safely at runtime strictly on MPS to avoid this crash.
+            CUDA and CPU environments use standard PyTorch events.
+            """
+            def __init__(self, *args, **kwargs):
+                pass
+            def record(self, stream=None):
+                pass
+            def wait(self, stream=None):
+                pass
+            def query(self):
+                return True
+            def elapsed_time(self, end_event):
+                return 0.0
+            def synchronize(self):
+                if torch.backends.mps.is_available():
+                    torch.mps.synchronize()
+        torch.Event = SafeEvent
 
 def get_device() -> torch.device:
+    """Device-agnostic helper: cuda if available, else mps, else cpu."""
+    if torch.cuda.is_available():
+        return torch.device("cuda")
     if torch.backends.mps.is_available():
         return torch.device("mps")
+    return torch.device("cpu")
     return torch.device("cpu")
