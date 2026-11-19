@@ -1,5 +1,6 @@
 models/
 data/processed/
+data/nottingham/
 outputs/checkpoints/
 *.pyc
 __pycache__/
