@@ -41,10 +41,10 @@
 - **Time signature:** 4/4 only. **Grid:** 8th notes. **8 bars = 64 steps.**
 - **Melody = Soprano.** The model must output all four voices (S included), and the S line must match the melody (this is a rules-reward component).
 - **Seed:** `SEED = 2026` everywhere. One run per configuration (course norm). Interpret differences cautiously.
-- **Model:** `Qwen/Qwen3-0.6B-Base` (smallest Qwen3; ~0.6B params). Reasons: base model avoids Qwen3's thinking-mode chat template; we use a plain-text prompt format. **Optional later swap** (only if the user asks): `Qwen/Qwen3.5-0.8B-Base` (hybrid Gated DeltaNet architecture; riskier on Apple Silicon). If neither of these above models work, be aware that we will switch to Qwen2.5-0.5B-Instruct from Hugging Face. I ideally don't want to do this, but this is a way to guarantee no thinking tokens and training compatibility.
+- **Model:** `Qwen/Qwen3-0.6B-Base` (smallest Qwen3; ~0.6B params). Reasons: base model avoids Qwen3's thinking-mode chat template; we use a plain-text prompt format. **Optional later swap** (only if the user asks): `Qwen/Qwen3.5-0.8B-Base` (hybrid Gated DeltaNet architecture; riskier on Apple Silicon).
 - **No chat template.** Plain-text prompt/completion. SFT loss on the completion only.
 - **Training library:** Hugging Face `transformers` + `trl` + `peft` (LoRA). **No Ollama, no vLLM, no bitsandbytes** (not available/usable on Mac). Ollama is inference-only and is not part of this project.
-- **Hardware:** everything runs **locally on the user's MacBook M2 using the MPS GPU backend**. No LCC/Colab unless the user decides later.
+- **Compute split:** develop and smoke-test locally on the user's MacBook M2 (MPS backend, 16 GB). **Full training runs (SFT, GRPO) run on UK LCC (CUDA)**, pulled from a private GitHub repo, because measured M2 speeds make the full pipeline too slow locally (see 2.6). All code must be device-agnostic (cuda > mps > cpu).
 - **Rewards are computed in pure Python directly on the token sequence** (fast). MuseScore is **only** used at the end to render samples; never call it inside training.
 
 ---
@@ -65,6 +65,13 @@ Download once into the project (gitignored) and load by path so paths are determ
 huggingface-cli download Qwen/Qwen3-0.6B-Base --local-dir models/Qwen3-0.6B-Base
 ```
 (Verify the exact repo id on huggingface.co first; if `-Base` does not exist, use `Qwen/Qwen3-0.6B` with plain-text prompts and report that.)
+
+### 2.6 Compute split and LCC workflow
+- **Why LCC:** measured on the M2: SFT about 11.8 s/example; batched generation about 19 s per group of 8 samples. By estimate (not measured), one GRPO step is about 2 minutes, so each GRPO run is roughly 7 h and the four GRPO runs (B2, B3, C2, C3) would take over 30 h locally. A CUDA GPU should be an order of magnitude faster.
+- **Repo:** private GitHub repo with `requirements.txt` (pin `transformers`, `trl`, `peft` to the exact versions working in the local venv, via `pip freeze`; list `music21`, `datasets`, `accelerate`, `numpy`, `pandas`, `tqdm`, `matplotlib`, `pytest`, `huggingface_hub`; leave **`torch` out**, since the Mac and LCC CUDA builds differ, and document the per-machine torch install in README.md). Clone `nottingham-dataset` only if a script needs to regenerate data; otherwise use the committed processed files.
+- **Device-agnostic code:** device = cuda if available, else mps, else cpu. The SafeEvent patch is MPS-only (keep it guarded). Dtype: bf16 on GPUs that support it (A100 or newer), otherwise fp16 with grad scaling or fp32. Batch size, gradient accumulation, and dtype are CLI/config options, not hardcoded.
+- **Slurm:** put job scripts in `slurm/` (one each for SFT, warmup, GRPO, eval) with checkpointing and resume-from-checkpoint so a walltime limit does not lose work. Download model weights on a node with internet access before submitting jobs. Log all runs to `outputs/<run_name>/`.
+- **Workflow:** smoke-test every script locally (20 SFT steps, 5 GRPO steps) before submitting; then run on LCC; then copy results (`log.csv`, adapter weights, samples) back for evaluation and plotting.
 
 ### 2.3 Data sources
 | Source | Location | Use |
@@ -125,7 +132,7 @@ HARMONY
 ## 4. Phases
 
 ### Phase 0 — Setup
-1. Create venv deps, repo layout, `config.py` (constants above), `.gitignore` (`models/`, `data/processed/`, `outputs/checkpoints/`).
+1. Create venv deps, repo layout, `config.py` (constants above), `.gitignore` (`models/`, `data/nottingham/`, `outputs/checkpoints/`, `__pycache__/`). **Commit the small processed files** (`data/processed/*.jsonl`, `splits.json`) so LCC runs use identical data.
 2. Download model; smoke test: load on MPS, generate 20 tokens, print speed.
 3. **GATE:** report RAM, MPS status, tokens/sec for generation.
 
@@ -134,8 +141,8 @@ HARMONY
 1. Inventory: parse every tune in all 14 Nottingham ABC files (each file is an `Opus`; iterate `opus.scores`) and the Essen list. Print counts per file and per time signature.
 2. Keep only tunes whose **time signature is 4/4** (exclude jigs/6-8, waltzes/3-4, etc. automatically by this filter; do not exclude files by name).
 3. Extract the single melodic line (first part, flattened). Drop tunes with simultaneous notes, tuplets/triplets, or onsets/durations not representable on the 8th grid (after rounding, drop if more than a few percent of notes are altered; report how many were dropped and why).
-4. Handle anacrusis: if the first measure is partial, drop it so windows start on a full bar. Do **not** expand repeats; use measures as written.
-5. Windows: from each tune take **non-overlapping 8-bar halves** (a 16-bar reel gives two prompts). Discard leftovers < 8 bars.
+4. **Anacrusis (pickup) handling:** if the first measure is partial, drop it so windows start on a full downbeat. In a tune with a pickup, the final written measure is also partial (pickup + final measure = one bar), so **treat that final partial measure as a full final bar and pad it with rests**. A 16-bar tune with a pickup therefore has 16 bars, not 15. (Likely cause of the 14- and 15-bar sections seen in the section-length histogram, **to be verified first**: print written-measure durations in quarterLengths for 3 such tunes. If the hypothesis is wrong, report what the real cause is before fixing anything.)
+5. **Section-aware windowing (never use raw written measures):** split each tune at repeat barlines; a repeated section with alternate endings gives one reading per ending (body + ending 1, body + ending 2; never both endings in one window); never straddle a section boundary. A section of 8, 16, 24, or 32 bars is cut into consecutive 8-bar windows; any other length is dropped and reported with a histogram of section lengths.
 6. Transpose each melody by the smallest shift (preferring whole octaves) that fits Soprano range C4–A5; drop if impossible.
 7. **Deduplicate** (hash of the token sequence; Nottingham has near-duplicate tunes).
 8. **Split by tune, not by window** (both halves of a tune stay together): `test` (about 10%, minimum 50 melodies, never touched during RL training) / `rl_train` (rest). Save `data/processed/melodies.jsonl` + `splits.json`.
@@ -163,14 +170,14 @@ HARMONY
 ### Phase 4 — B0 and B1 (SFT)
 - B0: evaluate the untouched base model with a 2-shot prompt (two Bach examples in the prompt) on the test melodies (zero-shot will just produce 0; report both if cheap).
 - `sft.py`: TRL `SFTTrainer`, prompt/completion format, completion-only loss, LoRA (r=32, alpha=64), lr 2e-4, effective batch 16 via gradient accumulation, max length per Gate 0, 2–3 epochs or a step cap (see below). Log train/val loss.
-- **Smoke test first:** 20 SFT steps; report seconds/step and peak memory. Then choose a step cap so SFT finishes in a reasonable time on the M2; report the cap.
+- **Smoke test first (locally, 20 steps):** report seconds/step and peak memory. **Do not subset or cap the data to save time:** use all augmented SFT examples for 2–3 epochs. Run the full SFT on LCC (Section 2.6). Measured on the M2: about 11.8 s per example (about 9 h per epoch), so it is not run locally.
 - **GATE 3:** after SFT, on 50 val melodies sample at T=0.7: **format-valid rate >= 90%**. If not, debug data/format before any RL.
 - Save the adapter at `outputs/checkpoints/sft_bach/`.
 
 ### Phase 5 — GRPO baselines B2, B3 (rules-only reward)
 - Warmup for B3: build **~300 synthetic format-valid examples** (take `rl_train` melodies, set S = melody, fill A/T/B with random in-range pitches/holds; purely teaches the format, no musical content). Short SFT (~1 epoch) -> `outputs/checkpoints/warmup/`.
 - `grpo.py`: TRL `GRPOTrainer`, `use_vllm=False`, reward function = `rules_reward` scalar. Starting config: group size 8, temperature 1.0, lr 1e-5 (LoRA), KL coefficient beta 0.02 (reference = adapter-disabled base of the starting checkpoint), prompts drawn from `rl_train`. Max completion length from Gate 0.
-- **Smoke test first:** 5 GRPO steps; report seconds/step, peak memory, and mean reward. Then choose group size/steps to fit a budget of about 4–6 hours per run and report it.
+- **Smoke test first:** 5 GRPO steps; report seconds/step, peak memory, and mean reward. Then choose group size/steps from the smoke-test timing and report the estimated wall time per run; runs execute on LCC (Section 2.6).
 - **Fallback rule:** if `GRPOTrainer` does not work on MPS after reasonable effort, write a compact custom GRPO loop (sample G completions per prompt, standardize rewards within group, clipped policy-gradient loss with token-level log-probs, KL to reference). Do not spend more than ~1 hour fighting TRL; tell the user first.
 - Log every N steps: mean reward, each reward component, format-valid rate, mean completion length, KL.
 - **GATE 4:** B2 and B3 learning curves exist (reward vs step). Print final mean reward on `test` melodies for B0, B1, B2, B3.
@@ -203,7 +210,6 @@ Parse the completion; steps that cannot be parsed count as violations. Final sco
 
 ### 5.2 Custom style reward (my contribution)
 `r_custom = r_rules + gate * (0.3*r_rhythm + 0.4*r_spicy) - 0.3*r_repeat`, where `gate = 1 if r_rules >= 0.8 else 0` (no style bonus for broken music).
-This may be written in the wrong spot, but be sure to alert me before we write the final custom reward. This is something I want direct interaction with. For example, you can make an early version, but I want say in it and how we fine tune it.
 
 - **r_rhythm:** over off-beat steps (odd indices), fraction where at least one of A/T/B attacks a **new pitch** (different from that voice's previous sounding pitch); re-attacking the same pitch does not count. Capped: `min(1, fraction / 0.35)`.
 - **r_spicy:** count "spicy" chords at beats (a chord containing a 7th or 9th above its identified root; use music21 chord methods or a small pitch-class template table), but credit one **only if it resolves**: at the next beat, the voice holding the 7th/9th moves **down by step (1–2 semitones)** to a chord tone of the next chord. Score = `min(1, resolved_spicy / 6)` (cap).
@@ -231,7 +237,7 @@ This may be written in the wrong spot, but be sure to alert me before we write t
 1. One phase at a time; stop at each GATE and report real numbers (no "should work").
 2. Smoke-test before every long run; report seconds/step and memory first.
 3. Write pytest tests for tokenizer and rewards; run them before training.
-4. Commit after each phase with a clear message; never commit weights or `data/processed/`.
+4. **Git:** the user created the GitHub repo and handles commits and pushes. Do not commit at the end of each phase and never push. Tell the user when a milestone is worth committing (what changed, suggested message). You may make a local commit yourself only for a simple bug fix. Never run `git init` or change remotes; if the folder is not connected to the user's repo, say so. Never commit model weights or checkpoints (small processed data files are committed on purpose).
 5. Keep all randomness seeded (`SEED=2026`) and record the seed in every log.
 6. Keep code simple and readable; the user will explain it in a write-up.
 7. If blocked more than ~30 minutes on one problem, stop and summarize the options for the user.
