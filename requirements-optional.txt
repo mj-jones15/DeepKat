@@ -1,0 +1,3 @@
+# Not imported by the code. Kept for reference / Mac only: no usable wheels on LCC (glibc 2.17).
+trl==1.17.1
+datasets

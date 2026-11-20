@@ -1,63 +1,41 @@
 #!/bin/bash
-# -----------------------------------------------------------------------------
-# Slurm Job Script: GRPO RL Training (B2, B3, C2, C3)
-# -----------------------------------------------------------------------------
-# User Configuration Variables (fill in for your LCC cluster environment)
-PARTITION="gpu"
-ACCOUNT="your_account"
-GPU_GRES="gpu:1"
-TIME="08:00:00"
-
+# GRPO runs. RUN_NAME, REWARD_TYPE and INITIAL_CHECKPOINT are required:
+#   B2: RUN_NAME=b2_rules         REWARD_TYPE=rules  INITIAL_CHECKPOINT=outputs/checkpoints/sft_bach sbatch slurm/grpo.sh
+#   B3: RUN_NAME=b3_warmup_rules  REWARD_TYPE=rules  INITIAL_CHECKPOINT=outputs/checkpoints/warmup   sbatch slurm/grpo.sh
+#   C2: RUN_NAME=c2_custom        REWARD_TYPE=custom INITIAL_CHECKPOINT=outputs/checkpoints/sft_bach sbatch slurm/grpo.sh
+#   C3: RUN_NAME=c3_warmup_custom REWARD_TYPE=custom INITIAL_CHECKPOINT=outputs/checkpoints/warmup   sbatch slurm/grpo.sh
+# Resubmitting the same command resumes from outputs/checkpoints/$RUN_NAME/trainer_state.pt.
+# INITIAL_CHECKPOINT is also the frozen KL reference, so pass it on resubmits too.
 #SBATCH --job-name=deepkat_grpo
-#SBATCH --partition=${PARTITION}
-#SBATCH --account=${ACCOUNT}
-#SBATCH --gres=${GPU_GRES}
-#SBATCH --time=${TIME}
+#SBATCH --partition=A2V80_ICE56M256_L
+#SBATCH --account=gel_rhu285_f26cs667
+#SBATCH --gres=gpu:1
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=4
+#SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
-#SBATCH --output=outputs/slurm_grpo_%j.log
+#SBATCH --time=48:00:00
+#SBATCH --output=outputs/slurm/%x_%j.log
+cd "${SLURM_SUBMIT_DIR:-.}"   # submit from the repo root ($SCRATCH/DeepKat); outputs/ lives there
+VENV="${VENV:-$SCRATCH/venvs/satb312}"
+MODEL_PATH="${MODEL_PATH:-$SCRATCH/models/Qwen3-0.6B-Base}"
+source "$VENV/bin/activate"
+set -euo pipefail
+# The code loads models/Qwen3-0.6B-Base; point that link at MODEL_PATH.
+mkdir -p models && ln -sfn "$MODEL_PATH" models/Qwen3-0.6B-Base
+test -f models/Qwen3-0.6B-Base/config.json || { echo "model not found at $MODEL_PATH"; exit 1; }
+export PYTHONPATH=. HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 
-# Offline environment settings
-export HF_HUB_OFFLINE=1
-export TRANSFORMERS_OFFLINE=1
-export HF_DATASETS_OFFLINE=1
-export PYTHONPATH=.
-
-# GRPO parameters
-RUN_NAME="${RUN_NAME:-b2_rules}"
-REWARD_TYPE="${REWARD_TYPE:-rules}"   # "rules" or "custom"
-INITIAL_CHECKPOINT="${INITIAL_CHECKPOINT:-}" # e.g. outputs/checkpoints/warmup for B3/C3
-DTYPE="${DTYPE:-bfloat16}"
-GROUP_SIZE="${GROUP_SIZE:-8}"
+: "${RUN_NAME:?set RUN_NAME}" "${REWARD_TYPE:?set REWARD_TYPE}" "${INITIAL_CHECKPOINT:?set INITIAL_CHECKPOINT}"
 MAX_STEPS="${MAX_STEPS:-200}"
+GROUP_SIZE="${GROUP_SIZE:-8}"
+PROMPTS_PER_STEP="${PROMPTS_PER_STEP:-4}"
 LR="${LR:-1e-5}"
-OUTPUT_DIR="outputs/checkpoints/${RUN_NAME}"
+BETA_KL="${BETA_KL:-0.02}"
 
-echo "=== Starting GRPO Run: ${RUN_NAME} ==="
-echo "Host: $(hostname)"
-echo "Reward: ${REWARD_TYPE}, Dtype: ${DTYPE}, GroupSize: ${GROUP_SIZE}, MaxSteps: ${MAX_STEPS}"
-echo "CUDA Available: $(python -c 'import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else "None")')"
-
-# Resume or Initial checkpoint logic
-CHECKPOINT_ARGS=""
-if [ -d "${OUTPUT_DIR}" ] && [ -f "${OUTPUT_DIR}/adapter_model.safetensors" ]; then
-    echo "Found existing run checkpoint at ${OUTPUT_DIR}. Resuming..."
-    CHECKPOINT_ARGS="--resume_from_checkpoint ${OUTPUT_DIR}"
-elif [ -n "${INITIAL_CHECKPOINT}" ]; then
-    echo "Using initial checkpoint: ${INITIAL_CHECKPOINT}"
-    CHECKPOINT_ARGS="--initial_checkpoint ${INITIAL_CHECKPOINT}"
-fi
-
-python src/grpo.py \
-    --train \
-    --run_name "${RUN_NAME}" \
-    --reward_type "${REWARD_TYPE}" \
-    --dtype "${DTYPE}" \
-    --group_size "${GROUP_SIZE}" \
-    --max_steps "${MAX_STEPS}" \
-    --lr "${LR}" \
-    ${CHECKPOINT_ARGS}
-
-echo "=== GRPO Run ${RUN_NAME} Completed: $(date) ==="
+echo "host $(hostname)  date $(date)  job ${SLURM_JOB_ID:-local}  run ${RUN_NAME}"
+python src/grpo.py --train --run_name "${RUN_NAME}" --reward_type "${REWARD_TYPE}" \
+    --initial_checkpoint "${INITIAL_CHECKPOINT}" --max_steps "${MAX_STEPS}" \
+    --group_size "${GROUP_SIZE}" --prompts_per_step "${PROMPTS_PER_STEP}" \
+    --lr "${LR}" --beta_kl "${BETA_KL}"
+echo "done $(date)"

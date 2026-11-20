@@ -1,48 +1,34 @@
 #!/bin/bash
-# -----------------------------------------------------------------------------
-# Slurm Job Script: Evaluation on Held-Out Test Melodies
-# -----------------------------------------------------------------------------
-# User Configuration Variables (fill in for your LCC cluster environment)
-PARTITION="gpu"
-ACCOUNT="your_account"
-GPU_GRES="gpu:1"
-TIME="01:00:00"
-
+# Evaluate one adapter on held-out melodies. CHECKPOINT empty = base model (B0, zero-shot).
+#   METHOD=B0 TWO_SHOT=1 sbatch slurm/eval.sh                              (B0, 2-shot)
+#   METHOD=B1 CHECKPOINT=outputs/checkpoints/sft_bach sbatch slurm/eval.sh
 #SBATCH --job-name=deepkat_eval
-#SBATCH --partition=${PARTITION}
-#SBATCH --account=${ACCOUNT}
-#SBATCH --gres=${GPU_GRES}
-#SBATCH --time=${TIME}
+#SBATCH --partition=A2V80_ICE56M256_L
+#SBATCH --account=gel_rhu285_f26cs667
+#SBATCH --gres=gpu:1
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=4
+#SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
-#SBATCH --output=outputs/slurm_eval_%j.log
+#SBATCH --time=24:00:00
+#SBATCH --output=outputs/slurm/%x_%j.log
+cd "${SLURM_SUBMIT_DIR:-.}"   # submit from the repo root ($SCRATCH/DeepKat); outputs/ lives there
+VENV="${VENV:-$SCRATCH/venvs/satb312}"
+MODEL_PATH="${MODEL_PATH:-$SCRATCH/models/Qwen3-0.6B-Base}"
+source "$VENV/bin/activate"
+set -euo pipefail
+# The code loads models/Qwen3-0.6B-Base; point that link at MODEL_PATH.
+mkdir -p models && ln -sfn "$MODEL_PATH" models/Qwen3-0.6B-Base
+test -f models/Qwen3-0.6B-Base/config.json || { echo "model not found at $MODEL_PATH"; exit 1; }
+export PYTHONPATH=. HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 
-# Offline environment settings
-export HF_HUB_OFFLINE=1
-export TRANSFORMERS_OFFLINE=1
-export HF_DATASETS_OFFLINE=1
-export PYTHONPATH=.
-
-CHECKPOINT="${CHECKPOINT:-outputs/checkpoints/sft_bach}"
-SPLIT="${SPLIT:-test}"  # "test" or "essen"
-DTYPE="${DTYPE:-bfloat16}"
+CHECKPOINT="${CHECKPOINT:-}"
+SPLIT="${SPLIT:-test}"   # test | essen
 TEMPERATURE="${TEMPERATURE:-0.7}"
+METHOD="${METHOD:-}"
+TWO_SHOT="${TWO_SHOT:-}"
 
-echo "=== Starting Evaluation on LCC ==="
-echo "Checkpoint: ${CHECKPOINT}"
-echo "Split: ${SPLIT}, Dtype: ${DTYPE}, Temp: ${TEMPERATURE}"
-
-CHECKPOINT_ARG=""
-if [ -n "${CHECKPOINT}" ] && [ -d "${CHECKPOINT}" ]; then
-    CHECKPOINT_ARG="--checkpoint ${CHECKPOINT}"
-fi
-
-python src/eval.py \
-    ${CHECKPOINT_ARG} \
-    --split "${SPLIT}" \
-    --dtype "${DTYPE}" \
-    --temperature "${TEMPERATURE}"
-
-echo "=== Evaluation Completed: $(date) ==="
+echo "host $(hostname)  date $(date)  job ${SLURM_JOB_ID:-local}  checkpoint '${CHECKPOINT}'"
+python src/eval.py ${CHECKPOINT:+--checkpoint "$CHECKPOINT"} ${METHOD:+--method "$METHOD"} \
+    ${TWO_SHOT:+--two_shot} --split "${SPLIT}" --temperature "${TEMPERATURE}"
+echo "done $(date)"

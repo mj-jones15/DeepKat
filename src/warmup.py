@@ -8,14 +8,14 @@ from typing import List, Dict
 import torch
 from torch.utils.data import DataLoader
 from transformers import AutoTokenizer
-from peft import LoraConfig, get_peft_model, TaskType
+from peft import get_peft_model, PeftModel
 
 from src.config import (
     get_device, PROCESSED_DIR, OUTPUTS_DIR, SEED,
-    VOICE_RANGES, TOTAL_STEPS
+    VOICE_RANGES, TOTAL_STEPS, default_dtype_name
 )
 from src.data_prep import midi_to_token
-from src.sft import prepare_tokenizer_and_model, SFTDataset, collate_fn, train_sft
+from src.sft import prepare_tokenizer_and_model, SFTDataset, collate_fn, train_sft, build_lora_config
 
 
 def generate_synthetic_warmup_examples(num_examples: int = 300) -> List[Dict]:
@@ -83,7 +83,7 @@ def main():
     parser.add_argument("--micro_batch_size", type=int, default=2)
     parser.add_argument("--grad_accum_steps", type=int, default=8)
     parser.add_argument("--lr", type=float, default=2e-4)
-    parser.add_argument("--dtype", type=str, default="float32", choices=["float32", "float16", "bfloat16"])
+    parser.add_argument("--dtype", type=str, default=default_dtype_name(), choices=["float32", "float16", "bfloat16"])
     parser.add_argument("--output_dir", type=str, default=f"{OUTPUTS_DIR}/checkpoints/warmup")
     args = parser.parse_args()
 
@@ -96,14 +96,10 @@ def main():
     print(f"Generated {len(warmup_data)} synthetic format-valid warmup examples")
 
     tokenizer, model = prepare_tokenizer_and_model(device=device, dtype=dtype)
-    lora_config = LoraConfig(
-        r=32,
-        lora_alpha=64,
-        target_modules=['q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj'],
-        modules_to_save=['embed_tokens', 'lm_head'],
-        task_type=TaskType.CAUSAL_LM
-    )
-    model = get_peft_model(model, lora_config)
+    if os.path.isfile(os.path.join(args.output_dir, "trainer_state.pt")):
+        model = PeftModel.from_pretrained(model, args.output_dir, is_trainable=True)  # resume
+    else:
+        model = get_peft_model(model, build_lora_config(tokenizer))
     model.to(device)
 
     train_dataset = SFTDataset(warmup_data, tokenizer)
@@ -114,7 +110,7 @@ def main():
         collate_fn=lambda b: collate_fn(b, tokenizer.pad_token_id)
     )
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=args.lr)
     train_sft(
         model=model,
         tokenizer=tokenizer,
@@ -124,7 +120,8 @@ def main():
         device=device,
         grad_accum_steps=args.grad_accum_steps,
         epochs=args.epochs,
-        output_dir=args.output_dir
+        output_dir=args.output_dir,
+        log_dir=f"{OUTPUTS_DIR}/warmup",
     )
     print(f"Warmup checkpoint saved to {args.output_dir}")
 

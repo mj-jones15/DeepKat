@@ -11,6 +11,10 @@ TOTAL_BARS = 8
 TOTAL_STEPS = STEPS_PER_BAR * TOTAL_BARS  # 64 steps (8th notes)
 STEP_QUARTER_LENGTH = 0.5  # 8th note = 0.5 quarter lengths in music21
 
+# Generation budget. A completion is 525 Qwen tokens (+1 EOS): spaces and newlines are
+# separate tokens next to the 49 added music tokens. 540 leaves a small margin.
+MAX_COMPLETION_TOKENS = 540
+
 # Voice ranges (inclusive MIDI pitches)
 # S: C4 (60) to A5 (81)
 # A: F3 (53) to D5 (74)
@@ -65,4 +69,10 @@ def get_device() -> torch.device:
     if torch.backends.mps.is_available():
         return torch.device("mps")
     return torch.device("cpu")
-    return torch.device("cpu")
+
+
+def default_dtype_name() -> str:
+    """bf16 on GPUs that support it (A100+); fp32 elsewhere (MPS smoke tests, V100, CPU)."""
+    if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
+        return "bfloat16"
+    return "float32"

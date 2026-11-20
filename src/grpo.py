@@ -1,292 +1,330 @@
+"""
+Compact GRPO loop (PLAN Phase 5 fallback: custom loop instead of TRL GRPOTrainer).
+
+One optimizer step:
+  1. pick P prompts; sample G completions per prompt from the current policy
+  2. score each completion (rules or custom reward)
+  3. advantage = reward standardized within its group of G
+  4. loss = -mean_token(advantage * ratio) + beta * mean_token(KL_k3(policy || ref))
+We do one gradient step per batch of samples, so the "old" policy equals the current
+one and the PPO ratio is exactly 1 (clipping never triggers); this is the same
+on-policy setting TRL's GRPOTrainer uses by default (num_iterations=1).
+"""
 import argparse
+import csv
 import json
 import os
-import sys
+import random
 import time
 from typing import List, Dict, Tuple, Optional
 
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch.utils.data import DataLoader
-from transformers import AutoModelForCausalLM, AutoTokenizer, get_cosine_schedule_with_warmup
-from peft import LoraConfig, get_peft_model, TaskType, PeftModel
+from peft import get_peft_model, PeftModel
 
 from src.config import (
-    get_device, PROCESSED_DIR, OUTPUTS_DIR, MODELS_DIR, SEED
+    get_device, PROCESSED_DIR, OUTPUTS_DIR, SEED, MAX_COMPLETION_TOKENS, default_dtype_name
 )
-from src.sft import prepare_tokenizer_and_model, get_peak_memory_mb
+from src.sft import prepare_tokenizer_and_model, get_peak_memory_mb, build_lora_config, save_adapter
 from src.rewards import rules_reward, custom_reward
-from src.metrics import compute_held_out_metrics
 
 
-def sample_completions(
-    model,
-    tokenizer,
-    prompt_text: str,
-    group_size: int = 8,
-    max_new_tokens: int = 265,
-    temperature: float = 1.0,
-    device: torch.device = torch.device("cpu")
-) -> Tuple[List[str], torch.Tensor, torch.Tensor]:
+# ----------------------------------------------------------------------------
+# Pure pieces (unit-tested in tests/test_grpo.py)
+# ----------------------------------------------------------------------------
+
+def completion_mask(seqs: torch.Tensor, prompt_len: int, eos_id: int) -> torch.Tensor:
     """
-    Sample G completions for a single prompt using current policy at temperature.
-    Returns:
-      completions: list of decoded strings
-      input_ids: tensor of shape (G, prompt_len + gen_len)
-      gen_mask: boolean mask indicating generated tokens (shape G, prompt_len + gen_len)
+    True for generated tokens up to AND including the first EOS; False for the
+    prompt and everything after EOS. Qwen pads with EOS, so "!= pad" would also
+    drop the real EOS and the policy would never be credited for stopping.
     """
+    gen = seqs[:, prompt_len:]
+    is_eos = (gen == eos_id).int()
+    # number of EOS tokens strictly before each position
+    eos_before = torch.cumsum(is_eos, dim=1) - is_eos
+    mask = torch.zeros_like(seqs, dtype=torch.bool)
+    mask[:, prompt_len:] = eos_before == 0
+    return mask
+
+
+def group_advantages(rewards: torch.Tensor, group_size: int) -> torch.Tensor:
+    """Standardize rewards within each group of G samples of the same prompt."""
+    r = rewards.view(-1, group_size)
+    adv = (r - r.mean(dim=1, keepdim=True)) / (r.std(dim=1, keepdim=True) + 1e-4)
+    return adv.view(-1)
+
+
+def token_log_probs(model, input_ids: torch.Tensor) -> torch.Tensor:
+    """log p(token_t | tokens_<t) for t = 1..L-1. Shape (B, L-1)."""
+    logits = model(input_ids).logits[:, :-1, :].float()
+    labels = input_ids[:, 1:]
+    # logsumexp instead of a full log_softmax tensor: same values, less memory
+    return torch.gather(logits, -1, labels.unsqueeze(-1)).squeeze(-1) - torch.logsumexp(logits, dim=-1)
+
+
+def grpo_loss(
+    logp: torch.Tensor,
+    old_logp: torch.Tensor,
+    ref_logp: torch.Tensor,
+    advantages: torch.Tensor,
+    mask: torch.Tensor,
+    beta: float,
+    clip_eps: float,
+    n_tokens: float,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """
+    Token-level clipped surrogate + k3 KL, summed over masked tokens and divided by
+    n_tokens (the total masked-token count of the whole batch, so per-chunk losses
+    add up to the full-batch loss). mask is aligned with logp (i.e. shifted by 1).
+    k3 = exp(ref - logp) - (ref - logp) - 1 >= 0; unlike the naive (logp - ref)
+    its gradient does not vanish in expectation.
+    """
+    m = mask.float()
+    ratio = torch.exp(logp - old_logp)
+    adv = advantages.unsqueeze(-1)
+    surrogate = torch.min(ratio * adv, torch.clamp(ratio, 1 - clip_eps, 1 + clip_eps) * adv)
+    policy_loss = -(surrogate * m).sum() / n_tokens
+    d = ref_logp - logp
+    kl = ((torch.exp(d) - d - 1) * m).sum() / n_tokens
+    return policy_loss + beta * kl, policy_loss, kl
+
+
+# ----------------------------------------------------------------------------
+# Sampling, scoring, one step
+# ----------------------------------------------------------------------------
+
+def sample_group(model, tokenizer, prompts: List[str], group_size: int,
+                 temperature: float, device: torch.device) -> Tuple[torch.Tensor, int]:
+    """Sample G completions for each prompt in one batched generate call."""
+    enc = [tokenizer.encode(p, add_special_tokens=False) for p in prompts]
+    # All prompts share one fixed layout (64 melody tokens + 7 bars), so they have the
+    # same length and need no padding (left padding would shift position ids).
+    assert len({len(e) for e in enc}) == 1, "prompts differ in token length"
+    prompt_len = len(enc[0])
+    ids = torch.tensor(enc, device=device).repeat_interleave(group_size, dim=0)
     model.eval()
-    encoded = tokenizer(prompt_text, return_tensors="pt").to(device)
-    prompt_len = encoded["input_ids"].shape[1]
-
-    # Repeat prompt across group_size
-    batch_input_ids = encoded["input_ids"].repeat(group_size, 1)
-    batch_att_mask = encoded["attention_mask"].repeat(group_size, 1)
-
     with torch.no_grad():
-        outputs = model.generate(
-            batch_input_ids,
-            attention_mask=batch_att_mask,
-            max_new_tokens=max_new_tokens,
-            do_sample=True,
-            temperature=temperature,
-            pad_token_id=tokenizer.pad_token_id,
-            eos_token_id=tokenizer.eos_token_id
+        seqs = model.generate(
+            ids, attention_mask=torch.ones_like(ids), max_new_tokens=MAX_COMPLETION_TOKENS,
+            do_sample=True, temperature=temperature, top_k=0, top_p=1.0,
+            pad_token_id=tokenizer.pad_token_id, eos_token_id=tokenizer.eos_token_id,
         )
-
-    completions = []
-    for i in range(group_size):
-        gen_ids = outputs[i, prompt_len:]
-        text = tokenizer.decode(gen_ids, skip_special_tokens=True).strip()
-        completions.append(text)
-
-    seq_len = outputs.shape[1]
-    gen_mask = torch.zeros_like(outputs, dtype=torch.bool)
-    gen_mask[:, prompt_len:] = (outputs[:, prompt_len:] != tokenizer.pad_token_id)
-
-    return completions, outputs, gen_mask
+    return seqs, prompt_len
 
 
-def compute_log_probs(
-    model,
-    input_ids: torch.Tensor,
-    gen_mask: torch.Tensor,
-    chunk_size: int = 2
-) -> torch.Tensor:
-    """
-    Compute per-token log-probabilities of generated tokens in micro-chunks
-    to avoid allocating massive (G, seq_len, vocab_size) tensors on MPS.
-    """
-    all_log_probs = []
-    for k in range(0, input_ids.shape[0], chunk_size):
-        chunk_ids = input_ids[k : k + chunk_size]
-        chunk_mask = gen_mask[k : k + chunk_size]
-
-        logits = model(chunk_ids).logits  # (chunk_size, seq_len, vocab_size)
-        shift_logits = logits[:, :-1, :]
-        shift_labels = chunk_ids[:, 1:]
-        shift_mask = chunk_mask[:, 1:]
-
-        log_probs = F.log_softmax(shift_logits, dim=-1)
-        token_log_probs = torch.gather(log_probs, -1, shift_labels.unsqueeze(-1)).squeeze(-1)
-
-        token_log_probs = token_log_probs * shift_mask.float()
-        all_log_probs.append(token_log_probs)
-
-        del logits, shift_logits, log_probs
-
-    if hasattr(torch.mps, "empty_cache"):
-        torch.mps.empty_cache()
-
-    return torch.cat(all_log_probs, dim=0)
+def decode_completions(tokenizer, seqs: torch.Tensor, prompt_len: int) -> Tuple[List[str], List[int], List[bool]]:
+    texts, lengths, stopped = [], [], []
+    for row in seqs[:, prompt_len:].tolist():
+        hit = tokenizer.eos_token_id in row
+        if hit:
+            row = row[:row.index(tokenizer.eos_token_id)]
+        texts.append(tokenizer.decode(row, skip_special_tokens=True).strip())
+        lengths.append(len(row))
+        stopped.append(hit)
+    return texts, lengths, stopped
 
 
-def grpo_step(
-    model,
-    ref_model,
-    tokenizer,
-    melody_item: Dict,
-    optimizer: torch.optim.Optimizer,
-    device: torch.device,
-    group_size: int = 8,
-    beta_kl: float = 0.02,
-    clip_eps: float = 0.2,
-    reward_type: str = "rules"
-) -> Dict:
-    """Execute a single GRPO policy gradient step."""
-    prompt_text = melody_item["prompt"].strip() + "\n"
-    melody_tokens = melody_item["tokens"]
+def score(melody_tokens: List[str], text: str, reward_type: str) -> Dict:
+    if reward_type == "custom":
+        r = custom_reward(melody_tokens, text)
+        r["scalar"] = r["custom_reward"]  # "reward" in this dict is still r_rules
+    else:
+        r = rules_reward(melody_tokens, text)
+        r["scalar"] = r["reward"]
+    return r
 
-    # 1. Sample G completions
-    completions, input_ids, gen_mask = sample_completions(
-        model=model,
-        tokenizer=tokenizer,
-        prompt_text=prompt_text,
-        group_size=group_size,
-        device=device
-    )
 
-    # 2. Compute rewards
-    rewards = []
-    formats = []
-    for c_text in completions:
-        if reward_type == "custom":
-            r_dict = custom_reward(melody_tokens, c_text)
-        else:
-            r_dict = rules_reward(melody_tokens, c_text)
-        rewards.append(r_dict["reward"])
-        formats.append(r_dict["format"])
+def grpo_step(policy, ref_model, tokenizer, items: List[Dict], optimizer, device,
+              group_size: int, beta: float, clip_eps: float, temperature: float,
+              reward_type: str, chunk_size: int) -> Dict:
+    prompts = [it["prompt"].strip() + "\n" for it in items]
+    seqs, prompt_len = sample_group(policy, tokenizer, prompts, group_size, temperature, device)
+    texts, lengths, stopped = decode_completions(tokenizer, seqs, prompt_len)
 
-    rewards_tensor = torch.tensor(rewards, dtype=torch.float32, device=device)
-    mean_r = rewards_tensor.mean().item()
-    std_r = rewards_tensor.std().item()
+    scored = [score(items[i // group_size]["tokens"], t, reward_type) for i, t in enumerate(texts)]
+    rewards = torch.tensor([s["scalar"] for s in scored], dtype=torch.float32, device=device)
+    adv = group_advantages(rewards, group_size)
 
-    # Normalize advantages within group
-    advantages = (rewards_tensor - mean_r) / (std_r + 1e-4)
+    mask = completion_mask(seqs, prompt_len, tokenizer.eos_token_id)[:, 1:]
+    n_tokens = mask.sum().clamp(min=1).float()
 
-    # 3. Log-probs under current policy
-    model.train()
-    log_probs = compute_log_probs(model, input_ids, gen_mask, chunk_size=2)
-
-    # Log-probs under old policy (detached)
-    old_log_probs = log_probs.detach()
-
-    # Log-probs under reference policy (adapter disabled on base model to save 5GB memory)
-    with torch.no_grad():
-        if hasattr(model, "disable_adapter"):
-            with model.disable_adapter():
-                ref_log_probs = compute_log_probs(model, input_ids, gen_mask, chunk_size=2)
-        elif ref_model is not None:
-            ref_log_probs = compute_log_probs(ref_model, input_ids, gen_mask, chunk_size=2)
-        else:
-            ref_log_probs = old_log_probs
-
-    # 4. Token-level ratio and clipped surrogate objective
-    ratio = torch.exp(log_probs - old_log_probs)
-    surr1 = ratio * advantages.unsqueeze(-1)
-    surr2 = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps) * advantages.unsqueeze(-1)
-    shift_mask = gen_mask[:, 1:].float()
-    policy_loss = -torch.min(surr1, surr2).sum() / (shift_mask.sum() + 1e-4)
-
-    # Per-token KL penalty to reference policy
-    kl_div = (log_probs - ref_log_probs) * shift_mask
-    kl_loss = kl_div.sum() / (shift_mask.sum() + 1e-4)
-
-    loss = policy_loss + beta_kl * kl_loss
-
+    # Chunked forward/backward: identical gradient to one big batch, bounded memory.
+    policy.train()
     optimizer.zero_grad()
-    loss.backward()
-    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+    tot_loss = tot_pl = tot_kl = 0.0
+    for k in range(0, seqs.shape[0], chunk_size):
+        sl = slice(k, k + chunk_size)
+        with torch.no_grad():
+            if ref_model is not None:
+                ref_logp = token_log_probs(ref_model, seqs[sl])
+            else:  # cold start: reference = base model without adapter
+                with policy.disable_adapter():
+                    ref_logp = token_log_probs(policy, seqs[sl])
+        logp = token_log_probs(policy, seqs[sl])
+        loss, pl, kl = grpo_loss(logp, logp.detach(), ref_logp, adv[sl], mask[sl], beta, clip_eps, n_tokens)
+        loss.backward()
+        tot_loss += loss.item(); tot_pl += pl.item(); tot_kl += kl.item()
+    grad_norm = torch.nn.utils.clip_grad_norm_([p for p in policy.parameters() if p.requires_grad], 1.0)
     optimizer.step()
 
-    if torch.backends.mps.is_available():
-        torch.mps.synchronize()
-    elif torch.cuda.is_available():
-        torch.cuda.synchronize()
-
-    return {
-        "loss": loss.item(),
-        "policy_loss": policy_loss.item(),
-        "kl": kl_loss.item(),
-        "mean_reward": mean_r,
-        "mean_format": float(np.mean(formats)),
-        "rewards": rewards
+    out = {
+        "loss": tot_loss, "policy_loss": tot_pl, "kl": tot_kl, "grad_norm": float(grad_norm),
+        "mean_reward": rewards.mean().item(),
+        "format_valid_rate": float(np.mean([s["is_valid"] for s in scored])),
+        "eos_rate": float(np.mean(stopped)),
+        "mean_completion_len": float(np.mean(lengths)),
+        "samples": [{"id": items[i // group_size]["id"], "reward": s["scalar"], "completion": t}
+                    for i, (s, t) in enumerate(zip(scored, texts))],
     }
+    for key in ["reward", "format", "range", "parallels", "melody", "r_rhythm", "r_spicy", "r_repeat"]:
+        if key in scored[0]:
+            name = "rules_reward" if key == "reward" else key
+            out[name] = float(np.mean([s[key] for s in scored]))
+    return out
+
+
+# ----------------------------------------------------------------------------
+# Model setup, checkpointing, main loop
+# ----------------------------------------------------------------------------
+
+def load_models(args, device, dtype):
+    tokenizer, base = prepare_tokenizer_and_model(device=device, dtype=dtype)
+    ckpt_dir = os.path.join(OUTPUTS_DIR, "checkpoints", args.run_name)
+    resume = os.path.isfile(os.path.join(ckpt_dir, "trainer_state.pt"))
+
+    if resume:
+        print(f"Resuming policy from {ckpt_dir}")
+        policy = PeftModel.from_pretrained(base, ckpt_dir, is_trainable=True)
+    elif args.initial_checkpoint:
+        print(f"Policy initialized from {args.initial_checkpoint}")
+        policy = PeftModel.from_pretrained(base, args.initial_checkpoint, is_trainable=True)
+    else:
+        print("Policy initialized from base model with a fresh LoRA adapter (cold start)")
+        policy = get_peft_model(base, build_lora_config(tokenizer))
+    policy.to(device)
+
+    # KL reference = frozen starting checkpoint (stays fixed across resumes).
+    ref_model = None
+    if args.initial_checkpoint:
+        _, ref_base = prepare_tokenizer_and_model(device=device, dtype=dtype)
+        ref_model = PeftModel.from_pretrained(ref_base, args.initial_checkpoint).to(device).eval()
+        for p in ref_model.parameters():
+            p.requires_grad = False
+    return tokenizer, policy, ref_model, ckpt_dir, resume
+
+
+def prompt_schedule(n_items: int, step: int, per_step: int) -> List[int]:
+    """Deterministic, epoch-wise shuffled prompt order (so resume continues the same order)."""
+    idx = []
+    for j in range(step * per_step, (step + 1) * per_step):
+        epoch, pos = divmod(j, n_items)
+        perm = list(range(n_items))
+        random.Random(SEED + epoch).shuffle(perm)
+        idx.append(perm[pos])
+    return idx
+
+
+LOG_FIELDS = ["step", "seed", "mean_reward", "rules_reward", "format", "range", "parallels", "melody",
+              "r_rhythm", "r_spicy", "r_repeat", "format_valid_rate", "eos_rate", "mean_completion_len",
+              "kl", "loss", "policy_loss", "grad_norm", "sec_per_step"]
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--smoke", action="store_true", help="Run 5-step smoke test")
-    parser.add_argument("--train", action="store_true", help="Run full GRPO training")
-    parser.add_argument("--run_name", type=str, default="b2_rules", help="Run name (b2_rules, b3_warmup_rules, c2_custom, c3_warmup_custom)")
-    parser.add_argument("--reward_type", type=str, default="rules", choices=["rules", "custom"], help="Reward function to optimize")
-    parser.add_argument("--initial_checkpoint", type=str, default=None, help="Starting checkpoint adapter path (e.g. warmup for B3/C3)")
-    parser.add_argument("--resume_from_checkpoint", type=str, default=None, help="Resume GRPO training from adapter directory")
-    parser.add_argument("--group_size", type=int, default=8, help="Completions sampled per prompt")
-    parser.add_argument("--lr", type=float, default=1e-5, help="Learning rate")
-    parser.add_argument("--beta_kl", type=float, default=0.02, help="KL penalty coefficient")
-    parser.add_argument("--max_steps", type=int, default=200, help="Total GRPO steps")
-    parser.add_argument("--dtype", type=str, default="float32", choices=["float32", "float16", "bfloat16"])
+    parser.add_argument("--smoke", action="store_true", help="Run 5 steps, print timing/memory/reward, save nothing")
+    parser.add_argument("--train", action="store_true", help="Run GRPO training")
+    parser.add_argument("--run_name", type=str, default="b2_rules")
+    parser.add_argument("--reward_type", type=str, default="rules", choices=["rules", "custom"])
+    parser.add_argument("--initial_checkpoint", type=str, default=None,
+                        help="Starting adapter (sft_bach for B2/C2, warmup for B3/C3); also the KL reference")
+    parser.add_argument("--group_size", type=int, default=8)
+    parser.add_argument("--prompts_per_step", type=int, default=4)
+    parser.add_argument("--temperature", type=float, default=1.0)
+    parser.add_argument("--lr", type=float, default=1e-5)
+    parser.add_argument("--beta_kl", type=float, default=0.02)
+    parser.add_argument("--clip_eps", type=float, default=0.2)
+    parser.add_argument("--max_steps", type=int, default=200)
+    parser.add_argument("--save_every", type=int, default=25)
+    parser.add_argument("--chunk_size", type=int, default=8, help="Sequences per forward/backward chunk")
+    parser.add_argument("--dtype", type=str, default=default_dtype_name(), choices=["float32", "float16", "bfloat16"])
     args = parser.parse_args()
+    if args.smoke == args.train:
+        parser.error("pass exactly one of --smoke or --train")
 
     torch.manual_seed(SEED)
+    random.seed(SEED)
     device = get_device()
     dtype = getattr(torch, args.dtype)
-    print(f"GRPO script running on device: {device}, dtype: {dtype}")
+    print(f"GRPO on {device}, dtype {dtype}, seed {SEED}, args {vars(args)}")
 
-    # Load RL train melodies
     with open(f"{PROCESSED_DIR}/melodies.jsonl") as f:
-        all_melodies = [json.loads(line) for line in f]
-    rl_train_melodies = [m for m in all_melodies if m.get("split") == "rl_train"]
-    print(f"Loaded {len(rl_train_melodies)} RL train melodies")
+        items = [m for m in map(json.loads, f) if m.get("split") == "rl_train"]
+    print(f"Loaded {len(items)} rl_train melodies")
 
-    # Load tokenizer and base model
-    tokenizer, base_model = prepare_tokenizer_and_model(device=device, dtype=dtype)
+    tokenizer, policy, ref_model, ckpt_dir, resume = load_models(args, device, dtype)
+    optimizer = torch.optim.AdamW([p for p in policy.parameters() if p.requires_grad], lr=args.lr)
 
-    # Reference model: only load separately if initial_checkpoint is provided
-    ref_model = None
-    if args.initial_checkpoint:
-        ref_tokenizer, ref_model = prepare_tokenizer_and_model(device=device, dtype=dtype)
-        ref_model = PeftModel.from_pretrained(ref_model, args.initial_checkpoint)
-        ref_model.eval()
-        for param in ref_model.parameters():
-            param.requires_grad = False
+    start_step = 0
+    if args.train and resume:
+        state = torch.load(os.path.join(ckpt_dir, "trainer_state.pt"), map_location=device, weights_only=False)
+        optimizer.load_state_dict(state["optimizer"])
+        start_step = state["step"]
+        torch.set_rng_state(state["torch_rng"])
+        if device.type == "cuda" and state.get("cuda_rng") is not None:
+            torch.cuda.set_rng_state(state["cuda_rng"])
+        print(f"Resumed at step {start_step}")
 
-    # Policy model with LoRA
-    if args.resume_from_checkpoint:
-        print(f"Resuming policy model from {args.resume_from_checkpoint}...")
-        policy_model = PeftModel.from_pretrained(base_model, args.resume_from_checkpoint, is_trainable=True)
-    elif args.initial_checkpoint:
-        print(f"Initializing policy model from warmup checkpoint {args.initial_checkpoint}...")
-        policy_model = PeftModel.from_pretrained(base_model, args.initial_checkpoint, is_trainable=True)
-    else:
-        lora_config = LoraConfig(
-            r=32,
-            lora_alpha=64,
-            target_modules=['q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj'],
-            modules_to_save=['embed_tokens', 'lm_head'],
-            task_type=TaskType.CAUSAL_LM
-        )
-        policy_model = get_peft_model(base_model, lora_config)
+    n_steps = 5 if args.smoke else args.max_steps
+    log_dir = os.path.join(OUTPUTS_DIR, args.run_name)
+    log_path = os.path.join(log_dir, "log.csv")
+    if args.train:
+        os.makedirs(log_dir, exist_ok=True)
+        if not (resume and os.path.exists(log_path)):
+            with open(log_path, "w", newline="") as f:
+                csv.DictWriter(f, LOG_FIELDS).writeheader()
+    sample_steps = {1, max(1, n_steps // 2), n_steps}  # early / mid / late raw samples
 
-    policy_model.to(device)
-    optimizer = torch.optim.AdamW(policy_model.parameters(), lr=args.lr)
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+    times, rewards = [], []
+    for step in range(start_step, n_steps):
+        t0 = time.time()
+        batch = [items[i] for i in prompt_schedule(len(items), step, args.prompts_per_step)]
+        res = grpo_step(policy, ref_model, tokenizer, batch, optimizer, device, args.group_size,
+                        args.beta_kl, args.clip_eps, args.temperature, args.reward_type, args.chunk_size)
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        dur = time.time() - t0
+        times.append(dur); rewards.append(res["mean_reward"])
+        print(f"step {step + 1}/{n_steps}  reward {res['mean_reward']:.4f}  valid {res['format_valid_rate']:.2f}  "
+              f"eos {res['eos_rate']:.2f}  len {res['mean_completion_len']:.0f}  kl {res['kl']:.4f}  "
+              f"loss {res['loss']:.4f}  {dur:.1f}s", flush=True)
 
-    if args.smoke:
-        print(f"\nStarting 5-step GRPO smoke test (group size = {args.group_size})...")
-        step_times = []
-        mean_rewards = []
-        for step in range(5):
-            t0 = time.time()
-            item = rl_train_melodies[step % len(rl_train_melodies)]
-            step_res = grpo_step(
-                model=policy_model,
-                ref_model=ref_model,
-                tokenizer=tokenizer,
-                melody_item=item,
-                optimizer=optimizer,
-                device=device,
-                group_size=args.group_size,
-                beta_kl=args.beta_kl,
-                reward_type=args.reward_type
-            )
-            dur = time.time() - t0
-            step_times.append(dur)
-            mean_rewards.append(step_res["mean_reward"])
-            print(
-                f"  Step {step + 1}/5: mean_reward = {step_res['mean_reward']:.4f}, "
-                f"loss = {step_res['loss']:.4f}, time = {dur:.2f}s",
-                flush=True
-            )
+        if args.train:
+            row = {k: res.get(k, "") for k in LOG_FIELDS}
+            row.update(step=step + 1, seed=SEED, sec_per_step=round(dur, 2))
+            with open(log_path, "a", newline="") as f:
+                csv.DictWriter(f, LOG_FIELDS).writerow(row)
+            if step + 1 in sample_steps:
+                with open(os.path.join(log_dir, f"samples_step{step + 1}.jsonl"), "w") as f:
+                    for s in res["samples"]:
+                        f.write(json.dumps(s) + "\n")
+            if (step + 1) % args.save_every == 0 or step + 1 == n_steps:
+                save_adapter(policy, tokenizer, ckpt_dir)
+                torch.save({"optimizer": optimizer.state_dict(), "step": step + 1, "args": vars(args),
+                            "torch_rng": torch.get_rng_state(),
+                            "cuda_rng": torch.cuda.get_rng_state() if device.type == "cuda" else None},
+                           os.path.join(ckpt_dir, "trainer_state.pt"))
+                print(f"  checkpoint saved at step {step + 1} -> {ckpt_dir}")
 
-        mean_sec = sum(step_times) / len(step_times)
-        peak_mem = get_peak_memory_mb(device)
-        print("\n=== GRPO SMOKE TEST RESULTS ===")
-        print(f"Mean seconds per step: {mean_sec:.2f} s")
-        print(f"Peak memory:           {peak_mem:.2f} MB")
-        print(f"Mean smoke reward:     {sum(mean_rewards)/len(mean_rewards):.4f}")
-        return
+    if times:
+        print("\n=== GRPO SUMMARY ===")
+        print(f"Steps run:             {len(times)} (G={args.group_size}, prompts/step={args.prompts_per_step})")
+        print(f"Mean seconds per step: {np.mean(times):.2f} s")
+        print(f"Peak memory:           {get_peak_memory_mb(device):.0f} MB")
+        print(f"Mean reward:           {np.mean(rewards):.4f}")
 
 
 if __name__ == "__main__":

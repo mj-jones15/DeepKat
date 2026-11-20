@@ -54,9 +54,7 @@
     "reelsm-q.abc_66_simple_part0",
     "reelsm-q.abc_66_simple_part1",
     "reelsh-l.abc_72_simple_part0",
-    "reelsh-l.abc_72_simple_part0"
-  ],
-  "rl_train": [
+    "reelsh-l.abc_72_simple_part0",
     "reelsr-t.abc_32_simple_part0",
     "reelsr-t.abc_32_simple_part0",
     "reelsr-t.abc_32_simple_part1",
@@ -103,7 +101,9 @@
     "reelsu-z.abc_8_simple_part0",
     "reelsu-z.abc_8_simple_part0",
     "reelsh-l.abc_28_simple_part0",
-    "reelsh-l.abc_28_simple_part0",
+    "reelsh-l.abc_28_simple_part0"
+  ],
+  "rl_train": [
     "reelsa-c.abc_63_simple_part0",
     "reelsr-t.abc_4_simple_part0",
     "reelsr-t.abc_4_simple_part0",
@@ -1032,8 +1032,12 @@
     "dropped_grid": 17,
     "dropped_range": 9,
     "dropped_duplicates": 24,
+    "dropped_duplicates_within_tune": 7,
+    "dropped_duplicates_cross_tune": 17,
     "final_unique_melodies": 1018,
-    "test_count": 55,
-    "rl_train_count": 963
+    "test_tunes": 46,
+    "rl_train_tunes": 370,
+    "test_count": 102,
+    "rl_train_count": 916
   }
 }

@@ -1,9 +1,9 @@
+# Core deps (used by src/). torch is NOT listed: install the right build per machine (see README).
+# On LCC install with: uv pip install --only-binary :all: -r requirements.txt
 transformers==5.22.2
-trl==1.17.1
 peft==0.21.2
-music21
-datasets
 accelerate
+music21
 numpy
 pandas
 tqdm

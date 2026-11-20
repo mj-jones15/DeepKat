@@ -75,6 +75,51 @@ def format_completion(voices_tokens_64: List[List[str]]) -> str:
             lines.append("|")
     return "\n".join(lines) + "\n"
 
+# Test split: about 10% of melody windows (PLAN 1a.8), whole tunes only, at least 50.
+TEST_FRACTION = 0.10
+MIN_TEST = 50
+
+
+def melody_hash(tokens: List[str]) -> str:
+    return hashlib.md5(" ".join(tokens).encode("utf-8")).hexdigest()
+
+
+def dedup_windows(windows: List[Dict]) -> Tuple[List[Dict], Dict]:
+    """
+    Keep the first window for each exact token sequence. Records whether each dropped
+    window duplicated a window of the same tune (e.g. the shared body of 1st/2nd-ending
+    readings) or of a different tune (Nottingham near-duplicate tunes).
+    """
+    first_seen = {}
+    kept, within, cross = [], 0, 0
+    for w in windows:
+        h = melody_hash(w["tokens"])
+        if h in first_seen:
+            if first_seen[h]["tune_id"] == w["tune_id"]:
+                within += 1
+            else:
+                cross += 1
+            continue
+        w["hash"] = h
+        first_seen[h] = w
+        kept.append(w)
+    return kept, {"dropped": within + cross, "within_tune": within, "cross_tune": cross}
+
+
+def split_by_tune(windows: List[Dict], test_fraction: float, min_test: int) -> Tuple[List[Dict], List[Dict]]:
+    """Shuffle tunes (seeded) and move whole tunes into test until it holds ~test_fraction of windows."""
+    tune_to_w = defaultdict(list)
+    for w in windows:
+        tune_to_w[w["tune_id"]].append(w)
+    tunes = sorted(tune_to_w)
+    random.Random(SEED).shuffle(tunes)
+    target = max(min_test, round(test_fraction * len(windows)))
+    test, train = [], []
+    for tid in tunes:
+        (test if len(test) < target else train).extend(tune_to_w[tid])
+    return test, train
+
+
 def process_nottingham() -> Dict:
     """
     Section-aware Nottingham processing:
@@ -84,7 +129,7 @@ def process_nottingham() -> Dict:
     - Drops sections of any other length.
     - Filters: no chords in melody, no tuplets, 8th-grid aligned, Soprano range.
     - Deduplicates by hash of token sequence.
-    - Tune-level split with test >= 50 melodies.
+    - Tune-level split: test ~10% of windows (>= 50), whole tunes only.
     """
     random.seed(SEED)
     abc_files = sorted(glob.glob(os.path.join(NOTTINGHAM_ABC_DIR, "*.abc")))
@@ -272,42 +317,16 @@ def process_nottingham() -> Dict:
             "prompt": format_melody_prompt(final_tokens)
         })
 
-    # Deduplicate
-    seen_hashes = {}
-    deduped = []
-    dropped_dup = 0
-    for w in valid_windows:
-        h = hashlib.md5(" ".join(w["tokens"]).encode("utf-8")).hexdigest()
-        if h in seen_hashes:
-            dropped_dup += 1
-        else:
-            seen_hashes[h] = w["id"]
-            w["hash"] = h
-            deduped.append(w)
-
-    # Tune-level split (test >= 50)
-    tune_to_w = defaultdict(list)
-    for w in deduped:
-        tune_to_w[w["tune_id"]].append(w)
-
-    unique_tunes = sorted(list(tune_to_w.keys()))
-    random.shuffle(unique_tunes)
-
-    test_windows = []
-    rl_train_windows = []
-
-    for tid in unique_tunes:
-        wins = tune_to_w[tid]
-        if len(test_windows) < 55:
-            test_windows.extend(wins)
-        else:
-            rl_train_windows.extend(wins)
+    deduped, dup_stats = dedup_windows(valid_windows)
+    dropped_dup = dup_stats["dropped"]
+    test_windows, rl_train_windows = split_by_tune(deduped, TEST_FRACTION, MIN_TEST)
 
     os.makedirs(PROCESSED_DIR, exist_ok=True)
     melodies_path = os.path.join(PROCESSED_DIR, "melodies.jsonl")
     with open(melodies_path, "w") as f:
+        test_ids = {w["id"] for w in test_windows}
         for win in deduped:
-            split_tag = "test" if win["id"] in [w["id"] for w in test_windows] else "rl_train"
+            split_tag = "test" if win["id"] in test_ids else "rl_train"
             row = dict(win)
             row["split"] = split_tag
             f.write(json.dumps(row) + "\n")
@@ -327,7 +346,11 @@ def process_nottingham() -> Dict:
             "dropped_grid": dropped_grid,
             "dropped_range": dropped_range,
             "dropped_duplicates": dropped_dup,
+            "dropped_duplicates_within_tune": dup_stats["within_tune"],
+            "dropped_duplicates_cross_tune": dup_stats["cross_tune"],
             "final_unique_melodies": len(deduped),
+            "test_tunes": len({w["tune_id"] for w in test_windows}),
+            "rl_train_tunes": len({w["tune_id"] for w in rl_train_windows}),
             "test_count": len(test_windows),
             "rl_train_count": len(rl_train_windows)
         }
@@ -345,6 +368,7 @@ def process_nottingham() -> Dict:
         "dropped_grid": dropped_grid,
         "dropped_range": dropped_range,
         "dropped_duplicates": dropped_dup,
+        "dup_stats": dup_stats,
         "final_unique_melodies": len(deduped),
         "test_windows": test_windows,
         "rl_train_windows": rl_train_windows
@@ -354,11 +378,14 @@ def process_essen() -> Dict:
     """Process Essen folksongs with same section-aware filter as secondary test set."""
     random.seed(SEED)
     essen = [r for r in corpus.search("essen") if "essenFolksong" in str(r.sourcePath)]
+    # corpus.search order is not stable across runs; sort so the output file is deterministic
+    essen.sort(key=lambda r: (str(r.sourcePath), str(getattr(r, "number", ""))))
     candidate_windows = []
     dropped_sections = 0
 
     for r in essen:
         sc = r.parse()
+        tune_name = os.path.basename(str(r.sourcePath)) + f"_{getattr(r, 'number', '')}"
         ts = sc.recurse().getElementsByClass(meter.TimeSignature)
         if not ts or ts[0].ratioString != "4/4":
             continue
@@ -399,7 +426,7 @@ def process_essen() -> Dict:
                 raw_sections.append(curr)
                 curr = []
 
-        for sec in raw_sections:
+        for sec_i, sec in enumerate(raw_sections):
             if not sec:
                 continue
             if sec[0].quarterLength < 3.99:
@@ -409,16 +436,20 @@ def process_essen() -> Dict:
             l = len(sec)
             if l in (8, 16, 24, 32):
                 for k in range(0, l, 8):
-                    candidate_windows.append(sec[k:k+8])
+                    candidate_windows.append((f"essen_{tune_name}_sec{sec_i}_part{k//8}", tune_name, sec[k:k+8]))
             else:
                 dropped_sections += 1
 
     valid_essen = []
-    for chunk_m in candidate_windows:
+    drops = Counter()
+    range_drop_spans = []
+    for win_id, tune_name, chunk_m in candidate_windows:
         notes_and_rests = [el for m in chunk_m for el in m.notesAndRests]
         if any(el.isChord for el in notes_and_rests):
+            drops["chords"] += 1
             continue
         if any(el.duration.tuplets for el in notes_and_rests):
+            drops["tuplets"] += 1
             continue
         grid_fail = False
         step_events = []
@@ -439,6 +470,7 @@ def process_essen() -> Dict:
             if grid_fail:
                 break
         if grid_fail or not step_events:
+            drops["grid"] += 1
             continue
         tokens_64 = ["."] * 64
         for s_start, s_dur, midi in step_events:
@@ -449,10 +481,13 @@ def process_essen() -> Dict:
                 tokens_64[st] = "_" if midi != -1 else "."
         sounding = [t for t in tokens_64 if isinstance(t, int)]
         if not sounding:
+            drops["grid"] += 1
             continue
         min_m, max_m = min(sounding), max(sounding)
         s_low, s_high = VOICE_RANGES["S"]
         if (max_m - min_m) > (s_high - s_low):
+            drops["range"] += 1
+            range_drop_spans.append((win_id, min_m, max_m))
             continue
         best_sh = None
         for sh in [0, 12, -12, 24, -24]:
@@ -465,12 +500,19 @@ def process_essen() -> Dict:
                 valid_shs.sort(key=lambda x: (abs(x), -x))
                 best_sh = valid_shs[0]
         if best_sh is None:
+            drops["range"] += 1
             continue
         final_tokens = [midi_to_token(t + best_sh) if isinstance(t, int) else t for t in tokens_64]
         valid_essen.append({
+            "id": win_id,
+            "tune_id": tune_name,
             "tokens": final_tokens,
-            "prompt": format_melody_prompt(final_tokens)
+            "prompt": format_melody_prompt(final_tokens),
+            "split": "essen"
         })
+
+    valid_count = len(valid_essen)
+    valid_essen, dup_stats = dedup_windows(valid_essen)
 
     essen_path = os.path.join(PROCESSED_DIR, "essen_melodies.jsonl")
     with open(essen_path, "w") as f:
@@ -480,6 +522,10 @@ def process_essen() -> Dict:
     return {
         "candidate_windows": len(candidate_windows),
         "dropped_sections": dropped_sections,
+        "drops": dict(drops),
+        "range_drop_spans": range_drop_spans,
+        "valid_before_dedup": valid_count,
+        "dup_stats": dup_stats,
         "valid_windows": len(valid_essen)
     }
 
@@ -707,10 +753,18 @@ if __name__ == "__main__":
     print("\n=== NOTTINGHAM REPORT ===")
     print(f"Total tunes: {n_res['total_parsed']}, 4/4 kept: {n_res['kept_4_4']}")
     print(f"Candidate windows: {n_res['candidate_windows']}, Dropped sections: {n_res['dropped_sections_length']}")
+    print(f"Drops: chords {n_res['dropped_chords']}, tuplets {n_res['dropped_tuplets']}, grid {n_res['dropped_grid']}, range {n_res['dropped_range']}")
+    print(f"Duplicates dropped: {n_res['dup_stats']}")
     print(f"Final unique windows: {n_res['final_unique_melodies']}")
-    print(f"Test split: {len(n_res['test_windows'])}, RL train split: {len(n_res['rl_train_windows'])}")
+    test_t = {w['tune_id'] for w in n_res['test_windows']}
+    train_t = {w['tune_id'] for w in n_res['rl_train_windows']}
+    print(f"Test split: {len(n_res['test_windows'])} windows / {len(test_t)} tunes; "
+          f"RL train split: {len(n_res['rl_train_windows'])} windows / {len(train_t)} tunes; shared tunes: {len(test_t & train_t)}")
     print("\n=== ESSEN SECONDARY TEST SET ===")
-    print(f"Candidate windows: {e_res['candidate_windows']}, Valid windows: {e_res['valid_windows']}")
+    print(f"Candidate windows: {e_res['candidate_windows']}, dropped sections (bad length): {e_res['dropped_sections']}")
+    print(f"Drops: {e_res['drops']}; valid before dedup {e_res['valid_before_dedup']}; dups {e_res['dup_stats']}; final {e_res['valid_windows']}")
+    for wid, lo, hi in e_res["range_drop_spans"]:
+        print(f"  range drop {wid}: MIDI {lo}-{hi} (span {hi - lo} > 21)")
     print("\n=== BACH SFT REPORT ===")
     print(f"Total chorales: {b_res['total_chorales']}")
     print(f"Contributing chorales: {b_res['contributing_chorales']}")
