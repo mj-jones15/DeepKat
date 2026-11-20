@@ -173,9 +173,10 @@ def run_smoke_test(
     step_times = []
     losses = []
 
-    if hasattr(torch.mps, "empty_cache"):
+    # Device-specific calls must check the device in use: torch.mps exists on CUDA builds too.
+    if device.type == "mps":
         torch.mps.empty_cache()
-    if torch.cuda.is_available():
+    elif device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
 
     print(f"Starting {num_steps}-step SFT smoke test on {device}...")
@@ -197,9 +198,9 @@ def run_smoke_test(
         loss.backward()
         optimizer.step()
 
-        if torch.backends.mps.is_available():
+        if device.type == "mps":
             torch.mps.synchronize()
-        elif torch.cuda.is_available():
+        elif device.type == "cuda":
             torch.cuda.synchronize()
 
         dur = time.time() - t0

@@ -76,3 +76,18 @@ def test_resume_matches_uninterrupted(tmp_path):
     with open(tmp_path / "log_b" / "log.csv") as f:
         steps = [line.split(",")[0] for line in f][1:]
     assert steps == ["1", "2", "3", "4"]
+
+
+def test_smoke_runs_on_non_mps_device():
+    """run_smoke_test must not touch torch.mps on CPU/CUDA (torch.mps exists on CUDA builds too)."""
+    from transformers import AutoTokenizer
+    from src.sft import get_music_tokens, build_lora_config, run_smoke_test
+
+    tok = AutoTokenizer.from_pretrained(MODEL_DIR)
+    tok.add_tokens(get_music_tokens())
+    with open(os.path.join(PROCESSED_DIR, "bach_windows.jsonl")) as f:
+        data = [json.loads(next(f)) for _ in range(4)]
+    m = get_peft_model(tiny_qwen(vocab_size=len(tok), seed=0), build_lora_config(tok))
+    opt = torch.optim.AdamW([p for p in m.parameters() if p.requires_grad], lr=1e-3)
+    res = run_smoke_test(m, _setup(tok, data), opt, torch.device("cpu"), num_steps=2)
+    assert res["num_steps"] == 2 and res["mean_sec_step"] > 0
