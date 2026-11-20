@@ -85,6 +85,7 @@ def main():
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--dtype", type=str, default=default_dtype_name(), choices=["float32", "float16", "bfloat16"])
     parser.add_argument("--output_dir", type=str, default=f"{OUTPUTS_DIR}/checkpoints/warmup")
+    parser.add_argument("--log_dir", type=str, default=f"{OUTPUTS_DIR}/warmup")
     args = parser.parse_args()
 
     torch.manual_seed(SEED)
@@ -121,7 +122,7 @@ def main():
         grad_accum_steps=args.grad_accum_steps,
         epochs=args.epochs,
         output_dir=args.output_dir,
-        log_dir=f"{OUTPUTS_DIR}/warmup",
+        log_dir=args.log_dir,
     )
     print(f"Warmup checkpoint saved to {args.output_dir}")
 

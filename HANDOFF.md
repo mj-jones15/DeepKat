@@ -1,4 +1,4 @@
-# HANDOFF.md — context snapshot (2026-11-19)
+# HANDOFF.md — context snapshot (2026-11-20)
 
 ## Project in one line
 Post-train Qwen3-0.6B-Base to harmonize an 8-bar melody (given as Soprano) into SATB, compare Bach-SFT / format-warmup + GRPO under a rules-only reward vs. a custom style reward. Full spec: PLAN.md. Repo: github.com/mj-jones15/DeepKat (user handles git).
@@ -11,8 +11,8 @@ Post-train Qwen3-0.6B-Base to harmonize an 8-bar melody (given as Soprano) into 
 | 1b Bach SFT windows | done: 371 chorales, 257 contributing, 708 base windows, 231/26 train/val chorales, 3,116 examples (2,777 train / 339 val) |
 | 2 Tokenizer | done, round-trip tests pass (Gate 1) |
 | 3 Rewards/metrics | Gate 2 passed (Bach val rules_reward 0.9811). `custom_reward` is an **unreviewed prototype** (review before C2/C3) |
-| 4 B0/B1 | code ready (sft.py: resumable, Gate 3 on 50 Bach val melodies). **Not run on LCC yet** |
-| 5 GRPO | custom loop reviewed, rewritten, unit-tested, `--train` implemented (log.csv, samples, resume). **Not run on LCC yet** |
+| 4 B0/B1 | **done on LCC 2026-11-20.** Gate 3 PASSED (see results below) |
+| 5 GRPO | B2 and B3 (200 steps each) done 2026-11-20. Checkpoint-1 follow-up chain (`slurm/checkpoint1.sh`) submitted over the weekend |
 | 6, 7 | not started (eval.py writes results.csv rows + per-sample JSONL; export.py not written) |
 
 ## Data (data/processed/), verified numbers
@@ -30,6 +30,26 @@ Post-train Qwen3-0.6B-Base to harmonize an 8-bar melody (given as Soprano) into 
 - Slurm scripts rewritten: `#SBATCH` lines were after shell code and used `${VAR}`, so sbatch ignored them all. Now literal values; bf16 default on capable GPUs.
 - Base-model 2-shot check (2 melodies, Mac): format-valid 0, eos 0, reward 0.165, 28.8 s/melody on MPS. Note: garbage completions still earn ~0.16 rules reward (format credit for `_ _ _ _` lines + parallels 0.5); watch for this in RL.
 
+## LCC results (2026-11-20)
+- SFT (B1): 2 epochs = 348 steps, 0.85 s/step (~5 min). Val loss 0.53 -> 0.29, still slowly falling, train ~ val (no overfitting).
+- **Gate 3 PASSED** (50 Bach val, T=0.7): format-valid 0.92, EOS 1.00, mean 525.0 tokens, rules 0.829, melody 0.944, 26.6 s/melody.
+- Test set (102 melodies, T=0.7):
+
+| method | rules | valid | EOS | melody | parallels | final chord |
+|---|---|---|---|---|---|---|
+| B0 base 2-shot | 0.040 | 0.00 | 0.01 | 0.016 | 0.088 | 0.00 |
+| B1 Bach SFT | 0.846 | 0.873 | 1.00 | 0.955 | 0.532 | 0.255 |
+| warmup (1 epoch) | 0.583 | 0.00 | 0.70 | 0.161 | 0.833 | 0.049 |
+
+- Warmup (1 epoch = 19 steps, loss 0.92) did **not** learn the format (0% valid, melody 0.16).
+- GRPO, last 5 of 200 steps (training samples, T=1.0), ~30 s/step:
+  - B2 (from sft_bach): reward ~0.90, parallels ~0.80 (B1 test 0.53), valid 0.66-0.84, melody 0.82-0.95, KL ~0.07. Learning.
+  - B3 (from 1-epoch warmup): reward ~0.74 but valid 0-6% and melody 0.2-0.4. **Reward hacking**: format+range+parallels (70% of r_rules) pay without doing the task. Keep as a write-up finding; relabelled `B3_v1`.
+- Schedule (user, 2026-11-20): Checkpoint 1 due Mon 2026-11-23. Mon: ~3 h coding for the remaining runs (C2/C3, final eval, export). Mon-Sat 2026-11-28: all remaining training.
+
+## Weekend chain (`bash slurm/checkpoint1.sh`, submitted 2026-11-20)
+Decision (user approved): re-run warmup with 20 epochs as `warmup_v2` (PLAN said ~1 epoch; it did not learn the format), then B3 = GRPO from warmup_v2. Also continue B2 to 400 steps as `b2_rules_400` (copy of b2_rules, resumed). Jobs: eval B2, eval B3_v1, warmup_v2 -> {eval warmup_v2_check, GRPO b3_warmup_v2_rules -> eval B3}, GRPO b2_rules_400 -> eval B2_400, then report. `src/report.py` (job `slurm/report.sh`) writes `outputs/report/` figures (loss curves, per-run GRPO panels, all-run comparison, test bar chart), `results_table.csv`, `grpo_summary.csv`, `summary.md`. If warmup_v2_check is still < 0.90 valid, B3 is again a reward-hacking run: decide Monday.
+
 ## Environment facts
 - Mac: torch 2.15.0, MPS. SafeEvent patch (src/config.py) is guarded to MPS only.
 - Mac timings (fp32, MPS, old 331M-trainable setup): SFT smoke 124 s/step at micro-batch 2; GRPO step 1 = 133 s at G=4. A100 timings: unmeasured.
@@ -40,9 +60,9 @@ Post-train Qwen3-0.6B-Base to harmonize an 8-bar melody (given as Soprano) into 
 Added 2026-11-19: music-token rows trained via trainable_token_indices (tied); keep the spaced text format with MAX_COMPLETION_TOKENS=540; GRPO KL reference = frozen starting checkpoint; keep the custom GRPO loop. SATB not TTBB; melody = Soprano; Qwen3-0.6B-Base with added pitch tokens; LoRA r=32 alpha=64; 4/4 only, 8th-note grid; split by tune; no data subsetting or step caps; DPO is stretch only; all full training on LCC; user handles all commits.
 
 ## Open issues
-1. Checkpoint 1 deadline unknown. Ask the user.
-2. `custom_reward` unreviewed (Phase 6); `export.py` not written (Phase 7).
-3. GRPO step budget (MAX_STEPS, PROMPTS_PER_STEP) to be chosen from the A100 smoke timing.
+1. `custom_reward` unreviewed (Phase 6) — review before Monday's C2/C3 launch. C3 should start from `warmup_v2`. `export.py` not written (Phase 7).
+2. Rules reward pays ~0.7 for invalid output (B3_v1). Consider whether the custom reward should gate on format validity; ask the user (it touches reward design).
+3. LCC's `tail` needs `-n N` with multiple files (`tail -18 a b` errors).
 
 ## Next steps
-**Part B on LCC (user runs, pastes output):** B1 clone + install + pytest on an A100 node; B2 SFT smoke; B3 GRPO smoke from `sft_smoke`; B4 submit full SFT (+Gate 3), warmup, B0 eval. Stop at Gate 3. Then Phases 5-7 per PLAN.md.
+Monday 2026-11-23: user pastes `cat outputs/report/summary.md`; check Gate 4 (B0-B3 on test). Then in the 3 h coding window: review custom_reward, write export.py, and a chained submit script for C2/C3 (+ evals, Essen evals, report) to run Mon-Sat.

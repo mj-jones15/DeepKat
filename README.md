@@ -95,6 +95,11 @@ RUN_NAME=c3_warmup_custom REWARD_TYPE=custom INITIAL_CHECKPOINT=outputs/checkpoi
 # Evaluation (appends a row to outputs/results.csv)
 METHOD=B0 TWO_SHOT=1 sbatch slurm/eval.sh                     # B0 (2-shot base)
 METHOD=B1 CHECKPOINT=outputs/checkpoints/sft_bach sbatch slurm/eval.sh  # B1
+
+# Checkpoint 1 follow-ups, all chained with dependencies (run once, on the login node):
+bash slurm/checkpoint1.sh
+# Figures + tables from every log -> outputs/report/ (also the last job of the chain):
+sbatch slurm/report.sh
 ```
 Logs: `outputs/slurm/<job>_<id>.log`, per-run `outputs/<run_name>/log.csv`.
 
