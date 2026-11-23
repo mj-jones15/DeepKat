@@ -89,6 +89,29 @@ Decision (user approved): re-run warmup with 20 epochs as `warmup_v2` (PLAN said
 - Listening: ratings.csv (10 listeners, shuffled per listener), INSTRUCTIONS.md; analysis `python src/listening.py`
   (CIs over listeners, favorites, pairwise).
 
+## Weekend results (old eval format, test, 1 sample, T=0.7; superseded by final.sh re-evals)
+| method | rules | valid | melody | parallels | crossing | leap | final chord |
+|---|---|---|---|---|---|---|---|
+| B1 sft_bach | 0.846 | 0.873 | 0.955 | 0.532 | 0.036 | 2.23 | 0.255 |
+| B2 (200) | 0.952 | 0.971 | 0.987 | 0.854 | 0.044 | 1.82 | 0.206 |
+| B3_v1 (1-ep warmup) | 0.828 | 0.422 | 0.470 | 0.998 | 0.620 | 4.54 | 0.010 |
+| warmup_v2 (20 ep) | 0.917 | 0.696 | 0.766 | 0.975 | 0.574 | 5.47 | 0.059 |
+| B3 (warmup_v2) | 0.992 | 0.980 | 0.987 | 0.988 | 0.592 | 4.50 | 0.078 |
+(leap here includes the soprano; spacing was mis-normalized: see below.) Finding: B3 beats B2 on the rules
+reward but its inner voices cross ~60% of the time (Bach 4%) and leap ~2x as far: reward hacking visible only
+in held-out metrics. warmup_v2 reached 70% valid (< 90% target) but GRPO lifted B3 to 98% valid.
+
+## Reward diagnostics (2026-11-23, 32 prompts x G=8, T=1.0)
+- sft_bach: valid 0.43 at T=1. r_rhythm mean 0.414 ~= valid rate: it is ~1 whenever the output parses, so v1's
+  rhythm term is effectively a second validity bonus (write-up point). sync_frac p90 0.032, max 0.129: the whole
+  SFT distribution sits on r_sync's rising ramp (no saturation); r_sync within-group std 0.124, 15.6% zero-var
+  groups. r_spicy_v2 within std 0.135, 0% zero-var. r_repeat never fires (94% zero-var): a guard, not a signal.
+- warmup_v2: sync_frac bimodal (median 0, p75 0.45, p90 0.52: random warmup inner voices), so the band's upper
+  side (falls to 0 at 0.70) is active for C3. r_spicy 28% zero-var.
+- Decision: keep SYNC_BAND = (0.15, 0.35, 0.70); no other reward change.
+- Fixed: spacing_violations_rate denominator (all-4-sounding steps) let it exceed 1 when the bass rests;
+  now steps where S, A, T sound. report.sh time limit 2 h (exports ~4 min locally).
+
 ## Final chain (`bash slurm/final.sh`, after the diagnostics)
 GRPO b2_rules_400 (resume), c2_custom_v1 (200, ablation), c2_custom_v2 (200), c2_custom_v2_400 (fork, 400),
 c3_warmup_v2_custom_v2 (200); evals of B0, B1, B2, B2_400, B3_v1, B3, warmup checks, C2_v1, C2, C2_400, C3 on test

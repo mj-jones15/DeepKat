@@ -11,7 +11,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=2
 #SBATCH --mem=8G
-#SBATCH --time=00:30:00
+#SBATCH --time=02:00:00
 #SBATCH --output=outputs/slurm/%x_%j.log
 cd "${SLURM_SUBMIT_DIR:-.}"
 VENV="${VENV:-$SCRATCH/venvs/satb312}"

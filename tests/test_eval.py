@@ -87,3 +87,15 @@ def test_equal_n_stats_on_bach():
     texts = [r["completion"] for r in _bach(40)]
     st = equal_n_corpus_stats(texts, n=30, draws=3)
     assert 0 < st["bach_bigram_jsd"] < 1 and 0 < st["bigram_diversity"] <= 1
+
+
+def test_spacing_rate_is_a_rate_when_bass_rests():
+    """Regression: the denominator used all-4-sounding steps, so a resting bass pushed the rate above 1."""
+    from src.metrics import compute_held_out_metrics
+    lines = []
+    for b in range(8):
+        lines += ["C6 C4 C3 ."] + ["_ _ _ ."] * 7  # S-A and A-T both > an octave; bass rests
+        if b < 7:
+            lines.append("|")
+    m = compute_held_out_metrics("\n".join(lines))
+    assert m["spacing_violations_rate"] == 1.0

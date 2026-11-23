@@ -88,13 +88,15 @@ def compute_held_out_metrics(completion_text: str) -> Dict[str, float]:
 
     # 2. Spacing violations: adjacent upper voices > 12 semitones (S-A > 12 or A-T > 12)
     spacing_violations = 0
+    sat_steps = 0  # denominator: steps where S, A and T all sound (the bass is not involved)
     for s in range(n_steps):
         s_p, a_p, t_p = sounding[0][s], sounding[1][s], sounding[2][s]
         if None not in (s_p, a_p, t_p):
+            sat_steps += 1
             if (s_p - a_p > 12) or (a_p - t_p > 12):
                 spacing_violations += 1
 
-    spacing_violations_rate = spacing_violations / max(1, sounding_steps)
+    spacing_violations_rate = spacing_violations / max(1, sat_steps)
 
     # 3. Mean leap size, A/T/B only (the soprano is the given melody, not the model's choice)
     all_leaps = []
