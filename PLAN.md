@@ -217,6 +217,12 @@ Parse the completion; steps that cannot be parsed count as violations. Final sco
 - **r_repeat:** penalty for repetition: fraction of chord bigrams (consecutive beat pitch-class sets) that already appeared earlier in the 8 bars, minus 0.5, floored at 0; plus penalty if any voice re-attacks the same pitch on more than 3 consecutive steps.
 - **Required unit tests (anti-hacking):** all-7th chords with no resolution score low; re-attacking one note every step scores low; one repeated spicy chord cannot exceed its cap; a plain consonant chorale scores about `r_rules` with near-zero bonus.
 
+**v2 (approved by the user 2026-11-23; v1 above is kept as the C2_v1 ablation).** Same formula and weights, two changes:
+`r_custom_v2 = r_rules + gate * (0.3*r_sync + 0.4*r_spicy_v2) - 0.3*r_repeat`
+- **r_sync** replaces r_rhythm, which saturates (= 1.0) on 80% of real Bach windows and so gives GRPO no signal from a Bach start. `sync_frac` = fraction of off-beats where an A/T/B voice attacks and holds across the next beat (Bach: 2.5%). Banded, not "more is better": rises 0 -> 1 up to 15%, 1 until 35%, back to 0 at 70% (no credit for syncopation without a pulse).
+- **r_spicy_v2** also credits a resolved 4-3 suspension (the 4th of a sus4 chord stepping down 1-2 semitones to a chord tone).
+- Chosen after a within-group reward-variance check on the C2/C3 starting checkpoints (`src/reward_diagnostics.py`). Held-out metrics stay out of every reward; held-out rhythm descriptors (onset density, rhythmic independence) were added to check r_sync.
+
 ### 5.3 Held-out metrics (NEVER used in any reward; report next to reward components, which are labeled as "reward-side")
 - Voice crossing rate and spacing violations (adjacent upper voices more than an octave apart).
 - Mean absolute leap size per voice (voice-leading smoothness).

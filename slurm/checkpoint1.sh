@@ -23,7 +23,9 @@ test -f outputs/checkpoints/b2_rules/trainer_state.pt || { echo "missing b2_rule
 cp -r outputs/checkpoints/b2_rules outputs/checkpoints/b2_rules_400
 mkdir -p outputs/b2_rules_400 && cp outputs/b2_rules/log.csv outputs/b2_rules_400/log.csv
 
-sub() { sbatch --parsable "$@"; }
+# --kill-on-invalid-dep: if a job fails, cancel the jobs waiting on it (else they pend forever
+# with DependencyNeverSatisfied and block the afterany report job).
+sub() { sbatch --parsable --kill-on-invalid-dep=yes "$@"; }
 
 E_B2=$(METHOD=B2 CHECKPOINT=outputs/checkpoints/b2_rules sub slurm/eval.sh)
 E_B3V1=$(METHOD=B3_v1 CHECKPOINT=outputs/checkpoints/b3_warmup_rules sub slurm/eval.sh)

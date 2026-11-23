@@ -126,9 +126,12 @@ def decode_completions(tokenizer, seqs: torch.Tensor, prompt_len: int) -> Tuple[
     return texts, lengths, stopped
 
 
+REWARD_TYPES = {"rules": None, "custom": "v1", "custom_v2": "v2"}  # reward_type -> custom_reward version
+
+
 def score(melody_tokens: List[str], text: str, reward_type: str) -> Dict:
-    if reward_type == "custom":
-        r = custom_reward(melody_tokens, text)
+    if REWARD_TYPES[reward_type]:
+        r = custom_reward(melody_tokens, text, version=REWARD_TYPES[reward_type])
         r["scalar"] = r["custom_reward"]  # "reward" in this dict is still r_rules
     else:
         r = rules_reward(melody_tokens, text)
@@ -178,7 +181,8 @@ def grpo_step(policy, ref_model, tokenizer, items: List[Dict], optimizer, device
         "samples": [{"id": items[i // group_size]["id"], "reward": s["scalar"], "completion": t}
                     for i, (s, t) in enumerate(zip(scored, texts))],
     }
-    for key in ["reward", "format", "range", "parallels", "melody", "r_rhythm", "r_spicy", "r_repeat"]:
+    for key in ["reward", "format", "range", "parallels", "melody", "r_rhythm", "sync_frac", "r_sync",
+                "r_spicy", "r_spicy_v2", "r_repeat"]:
         if key in scored[0]:
             name = "rules_reward" if key == "reward" else key
             out[name] = float(np.mean([s[key] for s in scored]))
@@ -226,9 +230,37 @@ def prompt_schedule(n_items: int, step: int, per_step: int) -> List[int]:
     return idx
 
 
+def restore_trainer_state(path: str, optimizer, device: torch.device) -> int:
+    """Restore optimizer + RNG state from trainer_state.pt; returns the step to resume at.
+    Loaded on CPU: torch.set_rng_state needs a CPU ByteTensor (map_location=cuda broke resume),
+    and optimizer.load_state_dict moves its tensors to the parameters' device itself."""
+    state = torch.load(path, map_location="cpu", weights_only=False)
+    optimizer.load_state_dict(state["optimizer"])
+    torch.set_rng_state(state["torch_rng"])
+    if device.type == "cuda" and state.get("cuda_rng") is not None:
+        torch.cuda.set_rng_state(state["cuda_rng"])
+    return state["step"]
+
+
 LOG_FIELDS = ["step", "seed", "mean_reward", "rules_reward", "format", "range", "parallels", "melody",
-              "r_rhythm", "r_spicy", "r_repeat", "format_valid_rate", "eos_rate", "mean_completion_len",
+              "r_rhythm", "sync_frac", "r_sync", "r_spicy", "r_spicy_v2", "r_repeat", "format_valid_rate", "eos_rate", "mean_completion_len",
               "kl", "loss", "policy_loss", "grad_norm", "sec_per_step"]
+
+
+def upgrade_log(path: str):
+    """Rewrite a log.csv written with older LOG_FIELDS under the current header (new columns blank),
+    so rows appended after a resume line up with the header."""
+    with open(path, newline="") as f:
+        rows = list(csv.DictReader(f))
+        f.seek(0)
+        header = f.readline().strip().split(",")
+    if header == LOG_FIELDS:
+        return
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, LOG_FIELDS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+    print(f"Upgraded {path} to the current log columns")
 
 
 def main():
@@ -236,7 +268,8 @@ def main():
     parser.add_argument("--smoke", action="store_true", help="Run 5 steps, print timing/memory/reward, save nothing")
     parser.add_argument("--train", action="store_true", help="Run GRPO training")
     parser.add_argument("--run_name", type=str, default="b2_rules")
-    parser.add_argument("--reward_type", type=str, default="rules", choices=["rules", "custom"])
+    parser.add_argument("--reward_type", type=str, default="rules", choices=list(REWARD_TYPES),
+                        help="rules | custom (PLAN 5.2 v1) | custom_v2 (banded syncopation + suspensions)")
     parser.add_argument("--initial_checkpoint", type=str, default=None,
                         help="Starting adapter (sft_bach for B2/C2, warmup for B3/C3); also the KL reference")
     parser.add_argument("--group_size", type=int, default=8)
@@ -247,6 +280,9 @@ def main():
     parser.add_argument("--clip_eps", type=float, default=0.2)
     parser.add_argument("--max_steps", type=int, default=200)
     parser.add_argument("--save_every", type=int, default=25)
+    parser.add_argument("--snapshot_every", type=int, default=50,
+                        help="Keep a frozen adapter copy every N steps (checkpoints/<run>/snapshots/step_N) "
+                             "so held-out metrics can be evaluated over training")
     parser.add_argument("--chunk_size", type=int, default=8, help="Sequences per forward/backward chunk")
     parser.add_argument("--dtype", type=str, default=default_dtype_name(), choices=["float32", "float16", "bfloat16"])
     args = parser.parse_args()
@@ -268,12 +304,7 @@ def main():
 
     start_step = 0
     if args.train and resume:
-        state = torch.load(os.path.join(ckpt_dir, "trainer_state.pt"), map_location=device, weights_only=False)
-        optimizer.load_state_dict(state["optimizer"])
-        start_step = state["step"]
-        torch.set_rng_state(state["torch_rng"])
-        if device.type == "cuda" and state.get("cuda_rng") is not None:
-            torch.cuda.set_rng_state(state["cuda_rng"])
+        start_step = restore_trainer_state(os.path.join(ckpt_dir, "trainer_state.pt"), optimizer, device)
         print(f"Resumed at step {start_step}")
 
     n_steps = 5 if args.smoke else args.max_steps
@@ -281,7 +312,9 @@ def main():
     log_path = os.path.join(log_dir, "log.csv")
     if args.train:
         os.makedirs(log_dir, exist_ok=True)
-        if not (resume and os.path.exists(log_path)):
+        if resume and os.path.exists(log_path):
+            upgrade_log(log_path)
+        else:
             with open(log_path, "w", newline="") as f:
                 csv.DictWriter(f, LOG_FIELDS).writeheader()
     sample_steps = {1, max(1, n_steps // 2), n_steps}  # early / mid / late raw samples
@@ -318,6 +351,8 @@ def main():
                             "cuda_rng": torch.cuda.get_rng_state() if device.type == "cuda" else None},
                            os.path.join(ckpt_dir, "trainer_state.pt"))
                 print(f"  checkpoint saved at step {step + 1} -> {ckpt_dir}")
+            if (step + 1) % args.snapshot_every == 0:
+                save_adapter(policy, tokenizer, os.path.join(ckpt_dir, "snapshots", f"step_{step + 1}"))
 
     if times:
         print("\n=== GRPO SUMMARY ===")

@@ -109,7 +109,8 @@ MODEL_DIR = os.path.join(PROJECT_ROOT, "models", "Qwen3-0.6B-Base")
 
 
 @pytest.mark.skipif(not os.path.isdir(MODEL_DIR), reason="tokenizer not downloaded")
-def test_grpo_step_end_to_end_tiny_model():
+@pytest.mark.parametrize("reward_type", ["rules", "custom", "custom_v2"])
+def test_grpo_step_end_to_end_tiny_model(reward_type):
     """Real tokenizer + data + rewards, tiny random model: one full step runs and updates weights."""
     import json
     from transformers import AutoTokenizer
@@ -126,10 +127,50 @@ def test_grpo_step_end_to_end_tiny_model():
     before = {n: p.detach().clone() for n, p in model.named_parameters() if "lora_B" in n}
     torch.manual_seed(0)
     res = grpo_step(model, None, tok, [item], opt, torch.device("cpu"), group_size=2, beta=0.02,
-                    clip_eps=0.2, temperature=1.0, reward_type="rules", chunk_size=1)
+                    clip_eps=0.2, temperature=1.0, reward_type=reward_type, chunk_size=1)
     assert len(res["samples"]) == 2
-    assert 0.0 <= res["mean_reward"] <= 1.0
+    assert -0.3 <= res["mean_reward"] <= 1.7  # custom range: rules - 0.3 .. rules + 0.7
     assert res["kl"] >= 0.0
     # Random model -> rewards almost surely equal (0) -> zero advantage; the step must still run.
     changed = any(not torch.equal(before[n], p) for n, p in model.named_parameters() if n in before)
     assert changed or res["policy_loss"] == 0.0
+
+
+def _gpu_device():
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return None
+
+
+def test_restore_trainer_state_on_gpu(tmp_path):
+    """Regression: resuming GRPO on a GPU crashed (RNG state loaded onto the GPU)."""
+    from src.grpo import restore_trainer_state
+    device = _gpu_device() or torch.device("cpu")
+    model = tiny_qwen().to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    model(torch.randint(0, 32, (1, 4), device=device)).logits.sum().backward()
+    opt.step()
+    torch.manual_seed(123)
+    rng = torch.get_rng_state()
+    torch.save({"optimizer": opt.state_dict(), "step": 200, "torch_rng": rng,
+                "cuda_rng": torch.cuda.get_rng_state() if device.type == "cuda" else None},
+               tmp_path / "trainer_state.pt")
+    torch.manual_seed(0)
+    opt2 = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    assert restore_trainer_state(str(tmp_path / "trainer_state.pt"), opt2, device) == 200
+    assert torch.equal(torch.get_rng_state(), rng)
+    exp_avg = next(iter(opt2.state.values()))["exp_avg"]
+    assert exp_avg.device.type == device.type  # optimizer state lives with the params
+
+
+def test_old_log_is_upgraded_to_current_columns(tmp_path):
+    import csv
+    from src.grpo import upgrade_log, LOG_FIELDS
+    p = tmp_path / "log.csv"
+    p.write_text("step,seed,mean_reward,kl\n1,2026,0.5,0.01\n2,2026,0.6,0.02\n")
+    upgrade_log(str(p))
+    rows = list(csv.DictReader(open(p)))
+    assert list(rows[0].keys()) == LOG_FIELDS
+    assert [r["mean_reward"] for r in rows] == ["0.5", "0.6"] and rows[0]["r_sync"] == ""

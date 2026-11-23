@@ -98,6 +98,12 @@ METHOD=B1 CHECKPOINT=outputs/checkpoints/sft_bach sbatch slurm/eval.sh  # B1
 
 # Checkpoint 1 follow-ups, all chained with dependencies (run once, on the login node):
 bash slurm/checkpoint1.sh
+# Reward signal check on the C2/C3 starting points (review before the final chain):
+sbatch slurm/diagnostics.sh
+# Final runs: C2/C3 GRPO, every eval (test + essen + Bach reference + snapshots), exports, listening set, report:
+bash slurm/final.sh
+# After the listening test (fill in outputs/listening/ratings.csv):
+python src/listening.py
 # Figures + tables from every log -> outputs/report/ (also the last job of the chain):
 sbatch slurm/report.sh
 ```

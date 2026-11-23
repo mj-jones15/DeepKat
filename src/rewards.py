@@ -188,130 +188,171 @@ def rules_reward(
         "errors": parsed["errors"]
     }
 
+# --- Custom style reward (PLAN 5.2) -------------------------------------------------------
+# v1 = PLAN 5.2 as written (after the 2026-11-23 bug fixes). v2 (approved 2026-11-23) replaces r_rhythm,
+# which saturates on 80% of real Bach windows (no GRPO signal from a Bach start), with a banded
+# syncopation term, and also credits resolved 4-3 suspensions in r_spicy. Same formula and weights:
+#   r_custom = r_rules + gate * (0.3 * rhythm_term + 0.4 * r_spicy) - 0.3 * r_repeat
+#
+# Chord analysis by template: a root must have a 3rd above it, and every other pitch class must be
+# a triad tone (3rd, 5th, dim 5th) or a 7th/9th. Bass is tried first, so root-position readings win.
+TRIAD_TONES = {0, 3, 4, 6, 7}      # root, m3, M3, dim5, P5 (semitones above the root, mod 12)
+SPICY_TONES = {10, 11, 1, 2}       # m7, M7, m9, M9
+RHYTHM_TARGET = 0.35               # v1: off-beat activity that earns the full r_rhythm
+SYNC_BAND = (0.15, 0.35, 0.70)     # v2: r_sync rises 0->1 up to 15% of off-beats syncopated, stays 1
+                                   #     to 35%, falls back to 0 at 70% ("syncopation without a pulse")
+SPICY_CAP = 6                      # resolved dissonances that earn the full r_spicy
+STUCK_NOTE_PENALTY = 0.2           # added to r_repeat if an inner voice re-attacks one pitch > 3 steps
+STYLE_GATE = 0.8                   # no style bonus unless r_rules >= this
+OFFBEATS = list(range(1, TOTAL_STEPS, 2))
+
+
+def chord_root(pitches: List[int]) -> Optional[int]:
+    """Root pitch class of a beat chord, or None if it is not a tertian (7th/9th) chord."""
+    pcs = {p % 12 for p in pitches}
+    bass = min(pitches) % 12
+    for r in [bass] + sorted(pcs - {bass}):
+        rel = {(p - r) % 12 for p in pcs}
+        if not rel & {3, 4}:
+            continue
+        allowed = TRIAD_TONES | SPICY_TONES | ({9} if {3, 6} <= rel else set())  # 9 only as a dim7
+        if rel <= allowed:
+            return r
+    return None
+
+
+def _is_dim7(pitches: List[int], root: int) -> bool:
+    return {(p - root) % 12 for p in pitches} >= {3, 6, 9}
+
+
+def spicy_voices(pitches: List[Optional[int]]) -> List[int]:
+    """Voice indices holding a 7th or 9th above the chord's identified root."""
+    sounding = [p for p in pitches if p is not None]
+    if len(sounding) < 3:
+        return []
+    root = chord_root(sounding)
+    if root is None:
+        return []
+    return [v for v, p in enumerate(pitches)
+            if p is not None and (p - root) % 12 in SPICY_TONES | ({9} if _is_dim7(sounding, root) else set())]
+
+
+def sus_voices(pitches: List[Optional[int]]) -> List[int]:
+    """Voice indices holding the 4th of a sus4 chord (root, 4th, 5th, optional 7th; no 3rd)."""
+    sounding = [p for p in pitches if p is not None]
+    if len(sounding) < 3:
+        return []
+    pcs = {p % 12 for p in sounding}
+    bass = min(sounding) % 12
+    for r in [bass] + sorted(pcs - {bass}):
+        rel = {(p - r) % 12 for p in pcs}
+        if 5 in rel and 7 in rel and rel <= {0, 5, 7, 10}:
+            return [v for v, p in enumerate(pitches) if p is not None and (p - r) % 12 == 5]
+    return []
+
+
+def is_chord_tone(p: int, pitches: List[Optional[int]]) -> bool:
+    """True if p is a triad tone (root/3rd/5th) of the chord, i.e. a resolution target."""
+    sounding = [x for x in pitches if x is not None]
+    if len(sounding) < 3:
+        return False
+    root = chord_root(sounding)
+    return root is not None and (p - root) % 12 in TRIAD_TONES
+
+
+def banded(x: float, band=SYNC_BAND) -> float:
+    """0 at x=0, rising to 1 at band[0], 1 until band[1], falling to 0 at band[2] and beyond."""
+    lo, hi, zero = band
+    if x < lo:
+        return x / lo
+    if x <= hi:
+        return 1.0
+    return max(0.0, 1.0 - (x - hi) / (zero - hi))
+
+
+def sync_fraction(step_lines) -> float:
+    """Fraction of off-beats where an A/T/B voice attacks and holds across the next beat
+    (an anticipation / syncopation; the last off-beat has no next beat and is not counted)."""
+    hits = sum(any(step_lines[s][v] not in (".", "_") and step_lines[s + 1][v] == "_" for v in (1, 2, 3))
+               for s in OFFBEATS[:-1])
+    return hits / (len(OFFBEATS) - 1)
+
+
+def style_components(step_lines: List[Tuple[str, str, str, str]]) -> Dict[str, float]:
+    """All style terms for a full 64-step parse (v1 and v2 terms; custom_reward picks)."""
+    sounding = extract_sounding_pitches(step_lines)
+    beats = list(range(0, TOTAL_STEPS, 2))
+
+    # v1 r_rhythm: off-beats where an inner/bass voice attacks a pitch different from what it held.
+    active = sum(any(step_lines[s][v] not in (".", "_") and token_to_midi(step_lines[s][v]) != sounding[v][s - 1]
+                     for v in (1, 2, 3)) for s in OFFBEATS)
+    r_rhythm = min(1.0, (active / len(OFFBEATS)) / RHYTHM_TARGET)
+
+    # v2 r_sync: banded syncopation.
+    sync = sync_fraction(step_lines)
+
+    # r_spicy: a 7th/9th (v2: or the 4th of a sus4) on a beat counts only if that voice steps down
+    # 1-2 semitones to a chord tone of the next beat's chord. At most one credit per beat; capped.
+    resolved = {"v1": 0, "v2": 0}
+    for b, nb in zip(beats, beats[1:]):
+        chord = [sounding[v][b] for v in range(4)]
+        nxt = [sounding[v][nb] for v in range(4)]
+        resolves = lambda v: nxt[v] is not None and chord[v] - nxt[v] in (1, 2) and is_chord_tone(nxt[v], nxt)
+        sev = any(resolves(v) for v in spicy_voices(chord))
+        resolved["v1"] += sev
+        resolved["v2"] += sev or any(resolves(v) for v in sus_voices(chord))
+
+    # r_repeat: chord bigrams (beat pitch-class sets) already used earlier in the 8 bars, beyond half;
+    # plus a fixed penalty if an inner/bass voice re-attacks one pitch on > 3 consecutive steps.
+    # The soprano is excluded: it is the given melody, not the model's choice.
+    chords = [tuple(sorted({sounding[v][s] % 12 for v in range(4) if sounding[v][s] is not None})) for s in beats]
+    seen, repeats = set(), 0
+    for bg in zip(chords, chords[1:]):
+        repeats += bg in seen
+        seen.add(bg)
+    r_repeat = max(0.0, repeats / (len(chords) - 1) - 0.5)
+    for v in (1, 2, 3):
+        run = 0
+        for s in range(TOTAL_STEPS):
+            tok = step_lines[s][v]
+            run = run + 1 if (s > 0 and tok not in (".", "_") and tok == step_lines[s - 1][v]) else 1
+            if run > 3:
+                r_repeat += STUCK_NOTE_PENALTY
+                break
+    return {"r_rhythm": r_rhythm, "sync_frac": sync, "r_sync": banded(sync),
+            "r_spicy": min(1.0, resolved["v1"] / SPICY_CAP), "r_spicy_v2": min(1.0, resolved["v2"] / SPICY_CAP),
+            "r_repeat": min(1.0, r_repeat)}
+
+
+STYLE_KEYS = ["r_rhythm", "sync_frac", "r_sync", "r_spicy", "r_spicy_v2", "r_repeat"]
+
+
 def custom_reward(
     melody_tokens: List[str],
-    completion_text: str
+    completion_text: str,
+    version: str = "v2",
 ) -> Dict[str, Union[float, int, bool, Dict]]:
     """
-    Early prototype of custom style reward (Section 5.2).
-    r_custom = r_rules + gate * (0.3*r_rhythm + 0.4*r_spicy) - 0.3*r_repeat
-    where gate = 1 if r_rules >= 0.8 else 0.
+    r_custom = r_rules + gate * (0.3*rhythm + 0.4*spicy) - 0.3*r_repeat,  gate = [r_rules >= 0.8].
+    v1: rhythm = r_rhythm, spicy = r_spicy.   v2: rhythm = r_sync, spicy = r_spicy_v2 (adds 4-3 sus).
+    Style terms need all 64 steps to parse; otherwise they are 0 (an unparseable output already
+    scores low on r_rules, and there is nothing reliable to measure).
+    The returned dict has every term of both versions (for logging); "custom_reward" is the
+    requested version's scalar.
     """
     base = rules_reward(melody_tokens, completion_text)
     r_rules = base["reward"]
-    parsed = parse_completion(completion_text)
-    step_lines = parsed["step_lines"]
-
-    if len(step_lines) < TOTAL_STEPS or r_rules < 0.8:
-        base["r_rhythm"] = 0.0
-        base["r_spicy"] = 0.0
-        base["r_repeat"] = 0.0
-        base["custom_reward"] = r_rules
-        return base
-
-    # 1. r_rhythm: off-beat attacks (odd steps 1, 3, 5, ..., 63)
-    # fraction where at least one of A/T/B attacks a new pitch
-    odd_steps = [s for s in range(1, TOTAL_STEPS, 2)]
-    new_pitch_attacks = 0
-    sounding_voices = extract_sounding_pitches(step_lines)
-
-    for s in odd_steps:
-        attacked = False
-        for v in [1, 2, 3]: # A, T, B
-            tok = step_lines[s][v]
-            if tok not in (".", "_"):
-                midi = token_to_midi(tok)
-                prev_midi = sounding_voices[v][s - 1]
-                if midi != prev_midi:
-                    attacked = True
-                    break
-        if attacked:
-            new_pitch_attacks += 1
-
-    rhythm_frac = new_pitch_attacks / len(odd_steps)
-    r_rhythm = min(1.0, rhythm_frac / 0.35)
-
-    # 2. r_spicy: resolved 7th/9th chords
-    # Chords sampled at beats (even steps)
-    beat_steps = [s for s in range(0, TOTAL_STEPS, 2)]
-    resolved_spicy = 0
-
-    for b_idx in range(len(beat_steps) - 1):
-        s_curr = beat_steps[b_idx]
-        s_next = beat_steps[b_idx + 1]
-
-        chord_pitches = [sounding_voices[v][s_curr] for v in range(4) if sounding_voices[v][s_curr] is not None]
-        next_pitches = [sounding_voices[v][s_next] for v in range(4) if sounding_voices[v][s_next] is not None]
-
-        if len(chord_pitches) < 3 or len(next_pitches) < 3:
-            continue
-
-        bass_p = min(chord_pitches)
-        next_pcs = set(p % 12 for p in next_pitches)
-
-        # Check for 7th (10 or 11 semitones) or 9th (14 or 2 semitones) above bass/root
-        has_spicy_voice = None
-        for v in range(4):
-            p = sounding_voices[v][s_curr]
-            if p is not None and p > bass_p:
-                interval_mod = (p - bass_p) % 12
-                if interval_mod in (10, 11, 1, 2):  # m7, M7, m9, M9
-                    has_spicy_voice = (v, p)
-                    break
-
-        if has_spicy_voice is not None:
-            v_spicy, p_spicy = has_spicy_voice
-            next_p = sounding_voices[v_spicy][s_next]
-            if next_p is not None:
-                step_down = p_spicy - next_p
-                # Moves down by step (1 or 2 semitones) to a chord tone of next chord
-                if (step_down in (1, 2)) and (next_p % 12 in next_pcs):
-                    resolved_spicy += 1
-
-    r_spicy = min(1.0, resolved_spicy / 6.0)
-
-    # 3. r_repeat: penalty for repetition
-    # Consecutive beat pitch-class sets (chord bigrams)
-    chord_pcs = []
-    for s in beat_steps:
-        pcs = tuple(sorted(list(set(sounding_voices[v][s] % 12 for v in range(4) if sounding_voices[v][s] is not None))))
-        chord_pcs.append(pcs)
-
-    bigrams = [(chord_pcs[i], chord_pcs[i+1]) for i in range(len(chord_pcs) - 1)]
-    seen_bigrams = set()
-    repeated_bigrams = 0
-    for bg in bigrams:
-        if bg in seen_bigrams:
-            repeated_bigrams += 1
-        else:
-            seen_bigrams.add(bg)
-
-    repeat_frac = repeated_bigrams / len(bigrams) if bigrams else 0.0
-    r_repeat = max(0.0, repeat_frac - 0.5)
-
-    # Consecutive identical pitch attacks penalty
-    consec_penalty = 0.0
-    for v in range(4):
-        run = 1
-        for s in range(1, TOTAL_STEPS):
-            tok = step_lines[s][v]
-            prev = step_lines[s-1][v]
-            if tok not in (".", "_") and tok == prev:
-                run += 1
-                if run > 3:
-                    consec_penalty = 0.2
-                    break
-            elif tok not in (".", "_"):
-                run = 1
-
-    r_repeat = min(1.0, r_repeat + consec_penalty)
-
-    gate = 1.0 if r_rules >= 0.8 else 0.0
-    r_cust = r_rules + gate * (0.3 * r_rhythm + 0.4 * r_spicy) - 0.3 * r_repeat
-
-    base["r_rhythm"] = float(r_rhythm)
-    base["r_spicy"] = float(r_spicy)
-    base["r_repeat"] = float(r_repeat)
-    base["custom_reward"] = float(r_cust)
-
+    step_lines = parse_completion(completion_text)["step_lines"]
+    if len(step_lines) >= TOTAL_STEPS:
+        comps = style_components(step_lines[:TOTAL_STEPS])
+    else:
+        comps = {k: 0.0 for k in STYLE_KEYS}
+    gate = 1.0 if r_rules >= STYLE_GATE else 0.0
+    base.update({k: float(v) for k, v in comps.items()})
+    base["gate"] = gate
+    totals = {}
+    for ver, rhythm, spicy in [("v1", "r_rhythm", "r_spicy"), ("v2", "r_sync", "r_spicy_v2")]:
+        totals[ver] = r_rules + gate * (0.3 * comps[rhythm] + 0.4 * comps[spicy]) - 0.3 * comps["r_repeat"]
+    base["custom_v1"], base["custom_v2"] = float(totals["v1"]), float(totals["v2"])
+    base["custom_reward"] = base[f"custom_{version}"]
     return base

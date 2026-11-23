@@ -1,4 +1,4 @@
-# HANDOFF.md — context snapshot (2026-11-20)
+# HANDOFF.md — context snapshot (2026-11-23)
 
 ## Project in one line
 Post-train Qwen3-0.6B-Base to harmonize an 8-bar melody (given as Soprano) into SATB, compare Bach-SFT / format-warmup + GRPO under a rules-only reward vs. a custom style reward. Full spec: PLAN.md. Repo: github.com/mj-jones15/DeepKat (user handles git).
@@ -13,7 +13,7 @@ Post-train Qwen3-0.6B-Base to harmonize an 8-bar melody (given as Soprano) into 
 | 3 Rewards/metrics | Gate 2 passed (Bach val rules_reward 0.9811). `custom_reward` is an **unreviewed prototype** (review before C2/C3) |
 | 4 B0/B1 | **done on LCC 2026-11-20.** Gate 3 PASSED (see results below) |
 | 5 GRPO | B2 and B3 (200 steps each) done 2026-11-20. Checkpoint-1 follow-up chain (`slurm/checkpoint1.sh`) submitted over the weekend |
-| 6, 7 | not started (eval.py writes results.csv rows + per-sample JSONL; export.py not written) |
+| 6, 7 | code done 2026-11-23 (custom reward fixed + tested, eval v2, export.py, listening set). `slurm/final.sh` runs C2/C3 + all evals + exports + report |
 
 ## Data (data/processed/), verified numbers
 - Nottingham: 1,034 tunes, 537 in 4/4 -> 1,222 candidate windows (218 sections dropped for length) -> drops: chords 24, tuplets 130, grid 17, range 9 -> 1,042 -> **1,018 after dedup** (24 dups: 7 within-tune, 17 cross-tune). The old "1,933 -> ... -> 1,018, 44% dedup" funnel in this file was wrong.
@@ -50,6 +50,50 @@ Post-train Qwen3-0.6B-Base to harmonize an 8-bar melody (given as Soprano) into 
 ## Weekend chain (`bash slurm/checkpoint1.sh`, submitted 2026-11-20)
 Decision (user approved): re-run warmup with 20 epochs as `warmup_v2` (PLAN said ~1 epoch; it did not learn the format), then B3 = GRPO from warmup_v2. Also continue B2 to 400 steps as `b2_rules_400` (copy of b2_rules, resumed). Jobs: eval B2, eval B3_v1, warmup_v2 -> {eval warmup_v2_check, GRPO b3_warmup_v2_rules -> eval B3}, GRPO b2_rules_400 -> eval B2_400, then report. `src/report.py` (job `slurm/report.sh`) writes `outputs/report/` figures (loss curves, per-run GRPO panels, all-run comparison, test bar chart), `results_table.csv`, `grpo_summary.csv`, `summary.md`. If warmup_v2_check is still < 0.90 valid, B3 is again a reward-hacking run: decide Monday.
 
+## Weekend outcome + Monday fixes (2026-11-23)
+- Weekend chain: everything ran except GRPO `b2_rules_400`, which crashed on resume: trainer_state.pt was loaded with
+  map_location=cuda, and torch.set_rng_state needs a CPU tensor. Fixed (`restore_trainer_state`, loads on CPU;
+  regression test runs on MPS). Its eval then pended forever (DependencyNeverSatisfied) and blocked the report:
+  chains now use `--kill-on-invalid-dep=yes`.
+- custom_reward review (PLAN 5.2) found and fixed: root taken as the bass (inverted 7ths missed, V4/2 checked the
+  wrong voice); "resolves to a chord tone" check was always true; only the first dissonant voice checked; soprano
+  (given melody) counted in the stuck-note penalty; repeat penalty skipped when the gate was off. Now: template
+  chord-root analysis, resolution = step down 1-2 semitones onto a triad tone of the next beat's chord. All four
+  required anti-hacking tests added (tests/test_rewards.py). Calibration on 74 Bach val windows: rules 0.982,
+  r_rhythm 0.884, r_spicy 0.347, r_repeat 0.000, gate 1.00, custom 1.386 (max possible 1.7).
+- eval.py v2: batched generation (all prompts are exactly 150 tokens, so no padding; batched == unbatched greedy,
+  checked on the real model); adds custom-reward components, `bach_bigram_jsd` (corpus-level Jensen-Shannon,
+  bits, between transposition-invariant chord bigrams and Bach train; the per-sample KL in metrics.py was never
+  called), `train_steps`, `--split bach_val --reference` (real Bach = metric ceiling). Old-format results.csv is
+  moved aside, not corrupted.
+- Metric definition changes (decided 2026-11-23, apply to every method because all are re-evaluated):
+  mean_leap_size over A/T/B only (soprano is given); final-chord sanity on the last beat (step 62), not step 63.
+- BACH_ref on bach_val: rules 0.982, parallels 0.939, final chord 0.824, leap 2.26, crossing 0.041,
+  spacing 0.013, bigram JSD 0.219 (finite-sample floor: a model near 0.22 is as Bach-like as this metric can tell).
+- export.py: completion -> music21 -> .mid/.musicxml (MusicXML round-trips exactly); listening set = 6 test
+  melodies x {B1,B2,B3,C2,C3}, random 6-hex file names, key.json with the answer key and any unrenderable gaps.
+  B0 is excluded (never renders).
+
+## A cappella review (2026-11-23, user approved; Bradley-Terry deferred)
+- Reward v2 (PLAN 5.2 v2): banded syncopation r_sync replaces saturated r_rhythm; resolved 4-3 sus counts in
+  r_spicy_v2. Bach val: r_rhythm 1.0 on 80% of windows; sync_frac mean 0.025 (median 0); r_sync 0.165;
+  r_spicy 0.347 -> r_spicy_v2 0.441; custom_v1 1.386, custom_v2 1.208. GRPO reward_type: rules | custom (v1) | custom_v2.
+- `src/reward_diagnostics.py` (`sbatch slurm/diagnostics.sh`): within-group std and % zero-variance groups for
+  every term on sft_bach and warmup_v2 (32 GRPO prompts x G=8, T=1.0). Run BEFORE final.sh; set SYNC_BAND
+  (src/rewards.py) from its sync_frac percentiles if needed.
+- Eval v3: 3 samples/melody, exact-melody rate, held-out metrics over valid outputs only (`valid_*`, `n_valid`),
+  held-out onset density + rhythmic independence, Bach JSD and bigram diversity on exactly 30 valid outputs
+  (blank if fewer). BACH_ref: JSD floor 0.268, diversity 0.327, independence 0.431, onset density 0.542.
+- Report: bootstrap 95% CIs over melodies (ci_table.csv, ci_test.png), paired contrasts (paired_contrasts.csv),
+  GRPO snapshots every 50 steps evaluated on test (results_snapshots.csv, snapshots_test.png).
+- Listening: ratings.csv (10 listeners, shuffled per listener), INSTRUCTIONS.md; analysis `python src/listening.py`
+  (CIs over listeners, favorites, pairwise).
+
+## Final chain (`bash slurm/final.sh`, after the diagnostics)
+GRPO b2_rules_400 (resume), c2_custom_v1 (200, ablation), c2_custom_v2 (200), c2_custom_v2_400 (fork, 400),
+c3_warmup_v2_custom_v2 (200); evals of B0, B1, B2, B2_400, B3_v1, B3, warmup checks, C2_v1, C2, C2_400, C3 on test
++ essen, BACH_ref, snapshot evals; then report.sh with exports + listening set. Old rows -> results_old1.csv.
+
 ## Environment facts
 - Mac: torch 2.15.0, MPS. SafeEvent patch (src/config.py) is guarded to MPS only.
 - Mac timings (fp32, MPS, old 331M-trainable setup): SFT smoke 124 s/step at micro-batch 2; GRPO step 1 = 133 s at G=4. A100 timings: unmeasured.
@@ -60,9 +104,13 @@ Decision (user approved): re-run warmup with 20 epochs as `warmup_v2` (PLAN said
 Added 2026-11-19: music-token rows trained via trainable_token_indices (tied); keep the spaced text format with MAX_COMPLETION_TOKENS=540; GRPO KL reference = frozen starting checkpoint; keep the custom GRPO loop. SATB not TTBB; melody = Soprano; Qwen3-0.6B-Base with added pitch tokens; LoRA r=32 alpha=64; 4/4 only, 8th-note grid; split by tune; no data subsetting or step caps; DPO is stretch only; all full training on LCC; user handles all commits.
 
 ## Open issues
-1. `custom_reward` unreviewed (Phase 6) — review before Monday's C2/C3 launch. C3 should start from `warmup_v2`. `export.py` not written (Phase 7).
-2. Rules reward pays ~0.7 for invalid output (B3_v1). Consider whether the custom reward should gate on format validity; ask the user (it touches reward design).
+1. If warmup_v2 is still not format-valid, B3 and C3 are reward-hacking runs (the rules reward pays ~0.7 for
+   invalid output). Report it as a finding (PLAN 6).
+2. Optional, if time allows: 2-setting sweep of the custom bonus weights (PLAN Phase 6 allows at most 2); a second
+   seed for B2/C2.
 3. LCC's `tail` needs `-n N` with multiple files (`tail -18 a b` errors).
 
 ## Next steps
-Monday 2026-11-23: user pastes `cat outputs/report/summary.md`; check Gate 4 (B0-B3 on test). Then in the 3 h coding window: review custom_reward, write export.py, and a chained submit script for C2/C3 (+ evals, Essen evals, report) to run Mon-Sat.
+After final.sh finishes: user pastes `cat outputs/report/summary.md`. Check Gate 4 (B0-B3 on test), Gate 5 (C2/C3
+curves + numbers), Gate 6 (results table + listening files). Then write-up material: copy outputs/report and
+outputs/listening to the Mac (scp), render with MuseScore.
