@@ -20,7 +20,11 @@ MODEL_PATH="${MODEL_PATH:-$SCRATCH/models/Qwen3-0.6B-Base}"
 source "$VENV/bin/activate"
 set -euo pipefail
 # The code loads models/Qwen3-0.6B-Base; point that link at MODEL_PATH.
-mkdir -p models && ln -sfn "$MODEL_PATH" models/Qwen3-0.6B-Base
+# Point models/Qwen3-0.6B-Base at MODEL_PATH. Skip if it already does: jobs starting at the same
+# moment raced on "ln -sfn" ("File exists") and failed in 1 s. If we lose a race, accept the winner's link.
+LINK=models/Qwen3-0.6B-Base
+mkdir -p models
+[ "$(readlink "$LINK")" = "$MODEL_PATH" ] || ln -sfn "$MODEL_PATH" "$LINK" || [ "$(readlink "$LINK")" = "$MODEL_PATH" ]
 test -f models/Qwen3-0.6B-Base/config.json || { echo "model not found at $MODEL_PATH"; exit 1; }
 export PYTHONPATH=. HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 
