@@ -11,8 +11,8 @@
 #     c3_warmup_v2_custom_v2  C3: warmup_v2 -> GRPO, custom reward v2, 200 steps
 #   EVAL  every method on test + essen (3 samples per melody), the real-Bach reference, and every
 #         GRPO snapshot on test (held-out metrics over training). Old-format rows -> results_old<n>.csv.
-#   REPORT after everything (success or not): MIDI/MusicXML exports, blind listening set + rating
-#         sheet, figures, CI and paired-contrast tables in outputs/report/.
+#   REPORT after everything (success or not): MIDI/MusicXML exports, audition set, figures, CI and
+#         paired-contrast tables in outputs/report/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p outputs/slurm
@@ -78,8 +78,8 @@ snaps c2_custom_v1 C2_v1 --dependency=afterok:$G_C2V1
 snaps c2_custom_v2_400 C2 --dependency=afterok:$G_C2L   # the fork holds snapshots 50..400
 snaps c3_warmup_v2_custom_v2 C3 --dependency=afterok:$G_C3
 
-REP=$(EXPORT_METHODS="B1 B2 B2_400 B3_v1 B3 C2_v1 C2 C2_400 C3" LISTENING_METHODS="B1,B2,B3,C2,C3" \
+REP=$(EXPORT_METHODS="B1 B2 B2_400 B3_v1 B3 C2_v1 C2 C2_400 C3" \
       sub --dependency=afterany$EVALS slurm/report.sh)
-echo "Report + exports + listening set -> job $REP (runs after all evals, even if some fail)"
+echo "Report + exports -> job $REP (runs after all evals, even if some fail)"
 echo "Longest path: C2 v2 200 steps, then 200 more, then snapshot evals: about 5 h if GPUs are free."
 echo "Check with: squeue -u \$USER"

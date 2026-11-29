@@ -1,4 +1,5 @@
-"""Analyze the blind listening test.  python src/listening.py [--ratings outputs/listening/ratings.csv]
+"""Future work: analyze a blind listening study.  python src/listening.py [--ratings outputs/listening/ratings.csv]
+(No ratings were collected in this project; this is ready-to-use tooling for a follow-up study.)
 
 Joins the filled-in ratings.csv with key.json (file -> method) and writes outputs/listening/analysis/:
   ratings_by_method.csv   mean rating per method and scale, 95% bootstrap CI over listeners

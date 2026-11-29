@@ -31,7 +31,7 @@
 2. Rules reward + held-out metrics
 3. B0, B1, B2, B3
 4. Custom reward + C2, C3
-5. Eval, export, listening-test files
+5. Eval and export (MIDI + MusicXML)
 6. Stretch: B4 (DPO)
 
 ---
@@ -104,7 +104,7 @@ satb-rl/
     grpo.py          # TRL GRPOTrainer wrapper (+ fallback loop if needed)
     dpo.py           # STRETCH only
     eval.py          # generate on held-out melodies, score, write results.csv
-    export.py        # tokens -> MIDI + MusicXML; blind-labeled listening set
+    export.py        # tokens -> MIDI + MusicXML (sung SATB voices)
   tests/             # pytest: tokenizer round trip, reward unit tests
   outputs/           # checkpoints, logs, samples, results.csv
 ```
@@ -188,10 +188,10 @@ HARMONY
 - Save a few raw samples from early, mid, and late training for each run (reward-hacking evidence is a result).
 - **GATE 5:** curves + final numbers for C2, C3.
 
-### Phase 7 — Evaluation, export, listening set (`eval.py`, `export.py`)
+### Phase 7 — Evaluation and export (`eval.py`, `export.py`)
 - For each method B0–C3: generate on all `test` melodies (T=0.7, 1 sample each, SEED 2026). Compute reward components and **held-out metrics** (Section 5.3). Append one row per method to `outputs/results.csv`.
-- `export.py`: tokens -> music21 -> `.mid` and `.musicxml`. Create `outputs/listening/` with 6 test melodies x all methods, files renamed with **random IDs** plus a separate `key.json` (blind test for singers). The user will render audio/sheet music with MuseScore.
-- **GATE 6:** results table printed; listening files exist.
+- `export.py`: tokens -> music21 -> `.mid` and `.musicxml` (parts are SATB voices, so MuseScore plays them as a choir). An audition set puts one test melody harmonized by every method next to a real Bach chorale, for qualitative listening by the user.
+- **GATE 6:** results table printed; exports exist.
 
 ### Stretch — DPO (B4): do not start unless the user says so.
 
@@ -229,7 +229,6 @@ Parse the completion; steps that cannot be parsed count as violations. Final sco
 - Final-chord sanity: last beat is a consonant triad containing the final soprano note.
 - Chord-bigram divergence from the Bach chorale distribution (Bach-likeness; lower = more Bach-like).
 - Format-valid rate and mean completion length.
-- Blind listening ratings (collected by the user, not by code).
 
 ---
 
@@ -248,3 +247,9 @@ Parse the completion; steps that cannot be parsed count as violations. Final sco
 5. Keep all randomness seeded (`SEED=2026`) and record the seed in every log.
 6. Keep code simple and readable; the user will explain it in a write-up.
 7. If blocked more than ~30 minutes on one problem, stop and summarize the options for the user.
+
+## 8. Future work (beyond this project)
+- **Blind listening study with singers.** Rate each method's harmonizations (musicality, singability, a cappella feel) without knowing which method made them. Tooling is in the repo (`python src/export.py --listening` builds randomly named clips, an answer key and a shuffled rating sheet; `python src/listening.py` analyzes the ratings with CIs over listeners).
+- **Learned style weights (Bradley-Terry).** Fit the custom-reward weights from pairwise preferences instead of hand-setting them.
+- **More seeds and longer runs** (C2's custom reward was still rising at 400 steps).
+- **Vocal percussion / syllables**, which would need new tokens or a percussion track.

@@ -1,6 +1,6 @@
 # CLAUDE.md — DeepKat (SATB post-training project, CS 667)
 
-At the start of every session read, in order: **1) PLAN.md** (the spec; source of truth), **2) HANDOFF.md** (current status, known issues, next steps). Then do the next step in HANDOFF.md unless the user says otherwise.
+At the start of every session read, in order: **1) PLAN.md** (the spec; source of truth), **2) README.md** (current status, results, how to run, open issues). Then continue from its "Status and next steps" section unless the user says otherwise.
 
 ## Working rules
 1. One task at a time. Stop at every GATE and print real numbers (never "should work").

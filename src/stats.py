@@ -1,4 +1,4 @@
-"""Bootstrap confidence intervals over melodies (used by report.py and listening.py).
+"""Bootstrap confidence intervals over melodies (used by report.py; also by listening.py, future work).
 
 Why melodies: the unit we sampled is the melody (several outputs per melody are correlated), so we
 resample melodies with replacement and recompute the statistic (a cluster bootstrap). No scipy needed.

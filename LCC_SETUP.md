@@ -62,4 +62,4 @@ GPU check (verified): `python -c "import torch; print(torch.cuda.is_available(),
 - **Tests:** `pytest -q tests/` failed with `ModuleNotFoundError: No module named 'src'` (the plain `pytest` command does not put the repo root on `sys.path`). Use `python -m pytest -q tests/`, or add a `pytest.ini` with `pythonpath = .`. Passing on the GPU node is **PENDING**.
 - `requirements.txt` still lists `trl`, `datasets`, and pins `transformers`/`trl`/`peft`; on LCC `trl` and `datasets` are skipped. The agent should remove them if unused or move them to an optional file, and document the LCC install above in `README.md`.
 - Slurm scripts must take `VENV`, `MODEL_PATH`, and the outputs directory as variables defaulting to the paths above (nothing hardcoded under `~`).
-- Next on LCC (after the Mac-side Part A in HANDOFF.md is committed and pushed): 20-step SFT smoke test, 5-step GRPO smoke test (from an SFT/warmup adapter), then the full SFT run.
+- Status and the full run history: README.md.

@@ -35,6 +35,20 @@ TABLE_COLS = ["method", "train_steps", "split", "count", "n_samples",
               "bach_bigram_jsd", "bigram_diversity"]
 METHOD_ORDER = ["BACH_ref", "B0", "B1", "B2", "B2_400", "B3_v1", "B3", "C2_v1", "C2", "C2_400", "C3",
                 "warmup_v1_check", "warmup_v2_check"]
+# GRPO run directory -> method label used in tables/figures; runs continued as "<run>_400" are drawn
+# once, as their continuation (the first 200 steps are identical).
+RUN_LABELS = {"b2_rules": "B2", "b2_rules_400": "B2 (to 400)", "b3_warmup_rules": "B3_v1",
+              "b3_warmup_v2_rules": "B3", "c2_custom_v1": "C2_v1", "c2_custom_v2": "C2",
+              "c2_custom_v2_400": "C2 (to 400)", "c3_warmup_v2_custom_v2": "C3"}
+COLORS = {"B0": "#7f7f7f", "B1": "#1f77b4", "B2": "#2ca02c", "B2_400": "#98df8a", "B3_v1": "#ff9896",
+          "B3": "#d62728", "C2_v1": "#bcbd22", "C2": "#9467bd", "C2_400": "#e377c2", "C3": "#8c564b"}
+DIAGNOSTIC_ROWS = ("warmup_v1_check", "warmup_v2_check")  # in the tables, left out of the figures
+
+
+def method_color(label):
+    return COLORS.get(label.replace(" (to 400)", "_400"))
+
+
 # Per-output metrics with bootstrap CIs (keys of eval.py's per-sample "values").
 CI_METRICS = ["rules_reward", "format_valid", "exact_melody", "parallels", "custom_v2", "sync_frac", "r_spicy_v2",
               "final_chord_sanity", "mean_leap_size", "voice_crossing_rate", "rhythmic_independence"]
@@ -115,16 +129,24 @@ def plot_grpo_run(name, df):
 
 
 def plot_grpo_compare(grpo):
-    """Overlay all GRPO runs: reward vs. format-valid vs. melody shows reward hacking at a glance."""
-    metrics = [("mean_reward", "reward"), ("format_valid_rate", "format-valid rate"),
-               ("melody", "melody score"), ("parallels", "parallels score")]
-    fig, axes = plt.subplots(1, len(metrics), figsize=(18, 4))
-    for ax, (col, label) in zip(axes, metrics):
-        for name, df in grpo.items():
-            ax.plot(df["step"], smooth(df[col]), label=name)
-        ax.set(xlabel="step", title=label, ylim=(-0.02, 1.02))
+    """Overlay all GRPO runs (training samples). The optimized reward has a different scale for rules
+    (0-1) and custom (-0.3-1.7) runs, so the rules reward (logged for every run) is shown alongside it."""
+    runs = {n: df for n, df in grpo.items() if f"{n}_400" not in grpo}
+    metrics = [("mean_reward", "reward being optimized", None), ("rules_reward", "rules reward", (0, 1.02)),
+               ("format_valid_rate", "format-valid rate", (0, 1.02)), ("melody", "melody score", (0, 1.02)),
+               ("parallels", "parallels score (1 = none)", (0, 1.02))]
+    fig, axes = plt.subplots(1, len(metrics), figsize=(22, 4.2))
+    for ax, (col, label, ylim) in zip(axes, metrics):
+        for name, df in runs.items():
+            lab = RUN_LABELS.get(name, name)
+            ax.plot(df["step"], smooth(df[col]), label=lab, color=method_color(lab), lw=1.6)
+        ax.set(xlabel="GRPO step", title=label)
+        if ylim:
+            ax.set_ylim(*ylim)
+        ax.grid(alpha=0.3)
     axes[0].legend(fontsize=8)
-    fig.suptitle(f"All GRPO runs ({SMOOTH}-step rolling mean, training samples)")
+    fig.suptitle(f"GRPO training curves ({SMOOTH}-step rolling mean of training samples at T=1.0; "
+                 "runs continued to 400 steps include their first 200)")
     fig.tight_layout()
     fig.savefig(os.path.join(FIG_DIR, "grpo_compare.png"), dpi=150)
     plt.close(fig)
@@ -186,46 +208,86 @@ def contrast_table(samples, split="test"):
     return pd.DataFrame(rows)
 
 
-def plot_ci(ci, split="test"):
-    """Mean with 95% CI per method for the key metrics (error bars = bootstrap over melodies)."""
-    d = ci[ci["split"] == split]
+CI_BACH_COLS = {"rules_reward": "mean_rules_reward", "format_valid": "format_valid_rate",
+                "custom_v2": "mean_custom_v2", "sync_frac": "mean_sync_frac",
+                "final_chord_sanity": "valid_final_chord_sanity", "mean_leap_size": "valid_mean_leap_size"}
+
+
+def plot_ci(ci, table=None, split="test"):
+    """Mean with 95% CI per method for the key metrics (error bars = bootstrap over melodies).
+    Dashed line: the real Bach harmonizations (on Bach melodies) as a reference point."""
+    d = ci[(ci["split"] == split) & ~ci["method"].isin(DIAGNOSTIC_ROWS)]
     if d.empty:
         return
-    metrics = ["rules_reward", "format_valid", "custom_v2", "sync_frac", "final_chord_sanity", "mean_leap_size"]
+    bach = None
+    if table is not None and (table["method"] == "BACH_ref").any():
+        bach = table[table["method"] == "BACH_ref"].iloc[0]
     rank = {m: i for i, m in enumerate(METHOD_ORDER)}
     methods = sorted(d["method"].unique(), key=lambda m: rank.get(m, len(rank)))
-    fig, axes = plt.subplots(1, len(metrics), figsize=(3.2 * len(metrics), 4), sharey=False)
-    for ax, k in zip(axes, metrics):
+    fig, axes = plt.subplots(1, len(CI_BACH_COLS), figsize=(3.4 * len(CI_BACH_COLS), 4.2))
+    for ax, k in zip(axes, CI_BACH_COLS):
         dk = d[d["metric"] == k].set_index("method").reindex(methods)
-        y = dk["mean"].to_numpy(dtype=float)
-        err = np.vstack([y - dk["lo"].to_numpy(dtype=float), dk["hi"].to_numpy(dtype=float) - y])
-        ax.errorbar(range(len(methods)), y, yerr=err, fmt="o", capsize=3)
+        for x, m in enumerate(methods):
+            y, lo, hi = (float(dk.loc[m, c]) for c in ("mean", "lo", "hi"))
+            ax.errorbar([x], [y], yerr=[[y - lo], [hi - y]], fmt="o", capsize=3, color=COLORS.get(m))
+        if bach is not None and pd.notna(bach.get(CI_BACH_COLS[k])):
+            ax.axhline(float(bach[CI_BACH_COLS[k]]), ls="--", color="grey", lw=1, label="real Bach")
         ax.set_xticks(range(len(methods)))
-        ax.set_xticklabels(methods, rotation=60, fontsize=8)
+        ax.set_xticklabels(methods, rotation=45, ha="right", rotation_mode="anchor", fontsize=8)
         ax.set_title(k + (" (held-out)" if k in ("final_chord_sanity", "mean_leap_size") else ""), fontsize=9)
-    fig.suptitle(f"{SPLIT_TITLES.get(split, split)}: mean and 95% bootstrap CI over melodies")
+        ax.grid(axis="y", alpha=0.3)
+    if bach is not None:
+        axes[0].legend(fontsize=8, loc="lower right")
+    fig.suptitle(f"{SPLIT_TITLES.get(split, split)}: mean and 95% bootstrap CI over melodies "
+                 "(dashed: real Bach on Bach melodies)")
     fig.tight_layout()
     fig.savefig(os.path.join(FIG_DIR, f"ci_{split}.png"), dpi=150)
     plt.close(fig)
 
 
-def plot_snapshots(snaps):
-    """Held-out metrics over GRPO training (PLAN 6: reward up + held-out down = reward hacking)."""
+SNAPSHOT_START = {"B2": "B1", "C2": "B1", "C2_v1": "B1", "C3": "warmup_v2_check"}  # step-0 checkpoint
+
+
+def plot_snapshots(snaps, table=None):
+    """Test-set metrics over GRPO training (PLAN 6: reward up + held-out down = reward hacking).
+    Step 0 is the starting checkpoint (B1 for B2/C2, warmup_v2 for C3); B2's step 200 is the B2 row."""
     if snaps.empty:
         return
     snaps = snaps[snaps["split"] == "test"].copy()
     snaps["run"] = snaps["method"].str.split("@").str[0]
     snaps["step"] = snaps["method"].str.split("@").str[1].astype(int)
-    metrics = [("mean_rules_reward", "rules reward"), ("mean_custom_v2", "custom v2 reward"),
-               ("format_valid_rate", "format-valid"), ("valid_final_chord_sanity", "final chord (held-out)"),
-               ("valid_mean_leap_size", "leap size A/T/B (held-out)"), ("bach_bigram_jsd", "JSD from Bach (held-out)")]
-    fig, axes = plt.subplots(2, 3, figsize=(14, 7))
-    for ax, (col, label) in zip(axes.flat, metrics):
-        for run, d in snaps.sort_values("step").groupby("run"):
-            ax.plot(d["step"], d[col].astype(float), "o-", label=run)
-        ax.set(xlabel="GRPO step", title=label)
-    axes.flat[0].legend(fontsize=8)
-    fig.suptitle("Test-set metrics of GRPO snapshots over training")
+    full = table if table is not None else pd.DataFrame(columns=["method", "split"])
+    test = full[full["split"] == "test"]
+    extra = []
+    for run in snaps["run"].unique():
+        start = test[test["method"] == SNAPSHOT_START.get(run, "")]
+        if len(start):
+            extra.append(start.assign(run=run, step=0))
+        if run == "B2" and (test["method"] == "B2").any() and not (snaps[snaps["run"] == "B2"]["step"] == 200).any():
+            extra.append(test[test["method"] == "B2"].assign(run="B2", step=200))
+    if extra:
+        snaps = pd.concat([snaps] + extra, ignore_index=True)
+    bach = full[full["method"] == "BACH_ref"]
+    metrics = [("mean_rules_reward", "rules reward", (0.8, 1.0)), ("mean_custom_v2", "custom v2 reward", None),
+               ("format_valid_rate", "format-valid rate", (0.6, 1.0)),
+               ("valid_final_chord_sanity", "final chord ok (held-out)", (0, 0.5)),
+               ("valid_mean_leap_size", "leap size A/T/B (held-out)", None),
+               ("bach_bigram_jsd", "JSD from Bach (held-out; lower = more Bach-like)", (0, 1.0))]
+    fig, axes = plt.subplots(2, 3, figsize=(15, 8))
+    for ax, (col, label, ylim) in zip(axes.flat, metrics):
+        for run, d in snaps.sort_values("step").groupby("run", sort=False):
+            x, y = d["step"].to_numpy(), d[col].astype(float).to_numpy()
+            ax.plot(x, y, "o", label=run, color=COLORS.get(run))
+            for k in range(len(x) - 1):  # dashed where there are no snapshots in between (B2 0 -> 200)
+                ax.plot(x[k:k + 2], y[k:k + 2], "--" if x[k + 1] - x[k] > 50 else "-", color=COLORS.get(run))
+        if len(bach) and col in ("valid_mean_leap_size", "bach_bigram_jsd"):
+            ax.axhline(float(bach.iloc[0][col]), ls="--", color="grey", lw=1, label="real Bach")
+        ax.set(xlabel="GRPO step (0 = starting checkpoint)", title=label)
+        if ylim:
+            ax.set_ylim(*ylim)
+        ax.grid(alpha=0.3)
+    axes.flat[4].legend(fontsize=8)
+    fig.suptitle("Test-set metrics over GRPO training (3 samples x 102 melodies per point)")
     fig.tight_layout()
     fig.savefig(os.path.join(FIG_DIR, "snapshots_test.png"), dpi=150)
     plt.close(fig)
@@ -248,7 +310,7 @@ def _grouped_bars(rows, metrics, title, path, ylim=(0, 1.05)):
 
 def plot_results(table):
     """Per split: one chart of rule/validity metrics, one of style + held-out metrics."""
-    for split, rows in table.groupby("split", sort=False):
+    for split, rows in table[~table["method"].isin(DIAGNOSTIC_ROWS)].groupby("split", sort=False):
         title = SPLIT_TITLES.get(split, split) + " - T=0.7"
         _grouped_bars(rows, [("mean_rules_reward", "rules reward"), ("format_valid_rate", "format-valid"),
                              ("mean_melody", "melody kept"), ("mean_parallels", "no parallels"),
@@ -305,10 +367,10 @@ def main():
             ci, contrasts = ci_table(samples), contrast_table(samples)
             ci.to_csv(os.path.join(REPORT_DIR, "ci_table.csv"), index=False)
             contrasts.to_csv(os.path.join(REPORT_DIR, "paired_contrasts.csv"), index=False)
-            plot_ci(ci)
+            plot_ci(ci, table)
     if not snaps.empty:
         snaps.to_csv(os.path.join(REPORT_DIR, "results_snapshots.csv"), index=False)
-        plot_snapshots(snaps)
+        plot_snapshots(snaps, table)
     if not summary.empty:
         summary.to_csv(os.path.join(REPORT_DIR, "grpo_summary.csv"), index=False)
 
