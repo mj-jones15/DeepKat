@@ -4,6 +4,8 @@
                                        -> outputs/exports/B1/<window>_s<sample>.{mid,musicxml}
   python src/export.py --audition      one test melody harmonized by every method, plus a real Bach
                                        chorale for reference -> outputs/audition/<window>/NN_<method>.*
+  python src/export.py --split essen ...   same, for the Essen melodies -> outputs/exports_essen/, and
+                                       outputs/audition/<window>/ (Essen window ids start with "essen_")
   python src/export.py --listening     (future work) tooling for a blind listening study
 
 Reads the per-output files that eval.py writes (outputs/eval_samples/<method>_test.jsonl).
@@ -93,7 +95,8 @@ def export_method(method: str, split: str = "test", out_root: Optional[str] = No
     if not has_samples(method, split):
         print(f"{method}: no eval samples (eval missing or failed), skipped")
         return 0, 0
-    out_dir = os.path.join(out_root or os.path.join(OUTPUTS_DIR, "exports"), method)
+    default_root = "exports" if split == "test" else f"exports_{split}"  # keep splits apart
+    out_dir = os.path.join(out_root or os.path.join(OUTPUTS_DIR, default_root), method)
     os.makedirs(out_dir, exist_ok=True)
     done = skipped = 0
     for mid, completion in load_samples(method, split, sample=None).items():
@@ -116,11 +119,11 @@ def bach_reference(n: int = 1) -> List[Dict]:
 
 
 def build_audition(window: Optional[str] = None, methods: Optional[List[str]] = None,
-                   out_root: Optional[str] = None) -> str:
+                   out_root: Optional[str] = None, split: str = "test") -> str:
     """One test melody (sample 0) harmonized by every method, numbered in method order, plus a real
     Bach chorale for reference. Default window: the first test window every method could render."""
-    methods = [m for m in (methods or AUDITION_METHODS) if has_samples(m)]
-    samples = {m: load_samples(m) for m in methods}
+    methods = [m for m in (methods or AUDITION_METHODS) if has_samples(m, split)]
+    samples = {m: load_samples(m, split) for m in methods}
     if window is None:
         order = list(samples[methods[0]])
         window = next((w for w in order if all(completion_to_score(samples[m].get(w, "")) is not None
@@ -214,6 +217,8 @@ def main():
     parser.add_argument("--method", action="append", help="Export all renderable samples of this method")
     parser.add_argument("--audition", nargs="?", const="", default=None, metavar="WINDOW",
                         help="Every method on one test melody (default: first window all methods render)")
+    parser.add_argument("--split", default="test", choices=["test", "essen"],
+                        help="Which evaluated melodies to export (test = Nottingham, essen = Essen)")
     parser.add_argument("--listening", action="store_true", help="Future work: blind listening-study set")
     parser.add_argument("--methods", default=",".join(LISTENING_METHODS), help="Methods in the listening set")
     parser.add_argument("--n_melodies", type=int, default=6)
@@ -221,9 +226,9 @@ def main():
     if not args.method and not args.listening and args.audition is None:
         parser.error("pass --method NAME, --audition [WINDOW] and/or --listening")
     for m in args.method or []:
-        export_method(m)
+        export_method(m, args.split)
     if args.audition is not None:
-        build_audition(args.audition or None)
+        build_audition(args.audition or None, split=args.split)
     if args.listening:
         build_listening_set(args.methods.split(","), args.n_melodies)
 

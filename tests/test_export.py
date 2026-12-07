@@ -142,3 +142,17 @@ def test_audition_set_has_bach_reference_and_every_method(tmp_path, monkeypatch)
     assert os.path.basename(out) == f"{rows[1]['id']}_w0"
     files = sorted(f for f in os.listdir(out) if f.endswith(".musicxml"))
     assert files[0].startswith("00_real_Bach_") and files[1:] == ["01_B1.musicxml", "02_C2.musicxml"]
+
+
+def test_essen_split_exports_to_its_own_folder(tmp_path, monkeypatch):
+    rows = _bach(2)
+    d = tmp_path / "eval_samples"
+    d.mkdir()
+    with open(d / "C2_essen.jsonl", "w") as f:
+        for r in rows:
+            f.write(json.dumps({"id": "essen_" + r["id"], "sample": 0, "completion": r["completion"]}) + "\n")
+    monkeypatch.setattr(export, "OUTPUTS_DIR", str(tmp_path))
+    assert export.export_method("C2", "essen") == (2, 0)
+    assert len(os.listdir(tmp_path / "exports_essen" / "C2")) == 4 and not (tmp_path / "exports").exists()
+    out = export.build_audition(methods=["C2"], split="essen")
+    assert os.path.basename(out).startswith("essen_")

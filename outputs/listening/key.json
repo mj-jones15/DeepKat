@@ -1,0 +1,151 @@
+{
+  "methods": [
+    "B1",
+    "B2",
+    "B3",
+    "C2",
+    "C3"
+  ],
+  "methods_without_samples": [],
+  "melodies": [
+    "reelsm-q.abc_71_simple_part1",
+    "hpps.abc_12_simple_part0",
+    "reelsa-c.abc_21_simple_part1",
+    "reelsm-q.abc_66_simple_part1",
+    "hpps.abc_59_simple_part0",
+    "reelsd-g.abc_43_simple_part0"
+  ],
+  "bpm": 72,
+  "total_melodies": 66,
+  "melodies_rendered_by_all": 54,
+  "renderable_per_method": {
+    "B1": 58,
+    "B2": 64,
+    "B3": 66,
+    "C2": 64,
+    "C3": 63
+  },
+  "missing": [],
+  "files": {
+    "3b9f10": {
+      "method": "B1",
+      "melody": "reelsm-q.abc_71_simple_part1"
+    },
+    "d9d3b4": {
+      "method": "B2",
+      "melody": "reelsm-q.abc_71_simple_part1"
+    },
+    "fb6860": {
+      "method": "B3",
+      "melody": "reelsm-q.abc_71_simple_part1"
+    },
+    "cbda1b": {
+      "method": "C2",
+      "melody": "reelsm-q.abc_71_simple_part1"
+    },
+    "846ce9": {
+      "method": "C3",
+      "melody": "reelsm-q.abc_71_simple_part1"
+    },
+    "d705cd": {
+      "method": "B1",
+      "melody": "hpps.abc_12_simple_part0"
+    },
+    "f55863": {
+      "method": "B2",
+      "melody": "hpps.abc_12_simple_part0"
+    },
+    "0cfe19": {
+      "method": "B3",
+      "melody": "hpps.abc_12_simple_part0"
+    },
+    "72f4ec": {
+      "method": "C2",
+      "melody": "hpps.abc_12_simple_part0"
+    },
+    "420c23": {
+      "method": "C3",
+      "melody": "hpps.abc_12_simple_part0"
+    },
+    "1907cf": {
+      "method": "B1",
+      "melody": "reelsa-c.abc_21_simple_part1"
+    },
+    "3484e4": {
+      "method": "B2",
+      "melody": "reelsa-c.abc_21_simple_part1"
+    },
+    "dbdb90": {
+      "method": "B3",
+      "melody": "reelsa-c.abc_21_simple_part1"
+    },
+    "f0a920": {
+      "method": "C2",
+      "melody": "reelsa-c.abc_21_simple_part1"
+    },
+    "48ea4c": {
+      "method": "C3",
+      "melody": "reelsa-c.abc_21_simple_part1"
+    },
+    "f6d787": {
+      "method": "B1",
+      "melody": "reelsm-q.abc_66_simple_part1"
+    },
+    "7535f4": {
+      "method": "B2",
+      "melody": "reelsm-q.abc_66_simple_part1"
+    },
+    "3e7885": {
+      "method": "B3",
+      "melody": "reelsm-q.abc_66_simple_part1"
+    },
+    "e9e135": {
+      "method": "C2",
+      "melody": "reelsm-q.abc_66_simple_part1"
+    },
+    "f055fc": {
+      "method": "C3",
+      "melody": "reelsm-q.abc_66_simple_part1"
+    },
+    "8083eb": {
+      "method": "B1",
+      "melody": "hpps.abc_59_simple_part0"
+    },
+    "cddd78": {
+      "method": "B2",
+      "melody": "hpps.abc_59_simple_part0"
+    },
+    "9d8152": {
+      "method": "B3",
+      "melody": "hpps.abc_59_simple_part0"
+    },
+    "f53173": {
+      "method": "C2",
+      "melody": "hpps.abc_59_simple_part0"
+    },
+    "cdcc22": {
+      "method": "C3",
+      "melody": "hpps.abc_59_simple_part0"
+    },
+    "ddbaef": {
+      "method": "B1",
+      "melody": "reelsd-g.abc_43_simple_part0"
+    },
+    "67b230": {
+      "method": "B2",
+      "melody": "reelsd-g.abc_43_simple_part0"
+    },
+    "96b835": {
+      "method": "B3",
+      "melody": "reelsd-g.abc_43_simple_part0"
+    },
+    "89bf14": {
+      "method": "C2",
+      "melody": "reelsd-g.abc_43_simple_part0"
+    },
+    "04bff0": {
+      "method": "C3",
+      "melody": "reelsd-g.abc_43_simple_part0"
+    }
+  }
+}

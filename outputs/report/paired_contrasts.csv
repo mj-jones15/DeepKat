@@ -1,0 +1,111 @@
+A,B,question,metric,diff,lo,hi,p,n
+B1,B0,does Bach SFT learn the task?,rules_reward,0.7884,0.766,0.8094,0.0,66
+B1,B0,does Bach SFT learn the task?,format_valid,0.8687,0.8283,0.9091,0.0,66
+B1,B0,does Bach SFT learn the task?,exact_melody,0.8131,0.76,0.8637,0.0,66
+B1,B0,does Bach SFT learn the task?,parallels,0.3993,0.346,0.447,0.0,66
+B1,B0,does Bach SFT learn the task?,custom_v2,0.85,0.8224,0.876,0.0,66
+B1,B0,does Bach SFT learn the task?,sync_frac,0.0101,0.0072,0.0132,0.0,66
+B1,B0,does Bach SFT learn the task?,r_spicy_v2,0.165,0.1423,0.1881,0.0,66
+B1,B0,does Bach SFT learn the task?,final_chord_sanity,,,,,0
+B1,B0,does Bach SFT learn the task?,mean_leap_size,,,,,0
+B1,B0,does Bach SFT learn the task?,voice_crossing_rate,,,,,0
+B1,B0,does Bach SFT learn the task?,rhythmic_independence,,,,,0
+B2,B1,does GRPO (rules) improve on SFT?,rules_reward,0.1249,0.1128,0.1363,0.0,66
+B2,B1,does GRPO (rules) improve on SFT?,format_valid,0.1136,0.0783,0.154,0.0,66
+B2,B1,does GRPO (rules) improve on SFT?,exact_melody,0.1389,0.0909,0.1894,0.0,66
+B2,B1,does GRPO (rules) improve on SFT?,parallels,0.3605,0.3273,0.3936,0.0,66
+B2,B1,does GRPO (rules) improve on SFT?,custom_v2,0.2108,0.1838,0.2369,0.0,66
+B2,B1,does GRPO (rules) improve on SFT?,sync_frac,0.0019,-0.0037,0.0081,0.542,66
+B2,B1,does GRPO (rules) improve on SFT?,r_spicy_v2,0.149,0.1145,0.1814,0.0,66
+B2,B1,does GRPO (rules) improve on SFT?,final_chord_sanity,-0.1157,-0.1679,-0.0704,0.0,66
+B2,B1,does GRPO (rules) improve on SFT?,mean_leap_size,-0.5875,-0.6354,-0.5416,0.0,66
+B2,B1,does GRPO (rules) improve on SFT?,voice_crossing_rate,0.0094,0.0006,0.0184,0.038,66
+B2,B1,does GRPO (rules) improve on SFT?,rhythmic_independence,-0.0313,-0.0549,-0.0079,0.008,66
+B2_400,B2,do 200 more GRPO steps help?,rules_reward,0.0011,-0.0095,0.0109,0.837,66
+B2_400,B2,do 200 more GRPO steps help?,format_valid,-0.0025,-0.0278,0.0227,0.731,66
+B2_400,B2,do 200 more GRPO steps help?,exact_melody,-0.0808,-0.1414,-0.0278,0.0,66
+B2_400,B2,do 200 more GRPO steps help?,parallels,0.0003,-0.0278,0.0253,0.97,66
+B2_400,B2,do 200 more GRPO steps help?,custom_v2,0.0106,-0.0099,0.0323,0.316,66
+B2_400,B2,do 200 more GRPO steps help?,sync_frac,0.0134,0.0079,0.0184,0.0,66
+B2_400,B2,do 200 more GRPO steps help?,r_spicy_v2,-0.0391,-0.0745,-0.0029,0.035,66
+B2_400,B2,do 200 more GRPO steps help?,final_chord_sanity,-0.0278,-0.102,0.0424,0.405,66
+B2_400,B2,do 200 more GRPO steps help?,mean_leap_size,0.2774,0.2356,0.3214,0.0,66
+B2_400,B2,do 200 more GRPO steps help?,voice_crossing_rate,-0.0066,-0.0152,0.0025,0.154,66
+B2_400,B2,do 200 more GRPO steps help?,rhythmic_independence,0.1769,0.1573,0.197,0.0,66
+B3,B3_v1,does a format-valid warmup fix B3?,rules_reward,0.1727,0.1601,0.186,0.0,66
+B3,B3_v1,does a format-valid warmup fix B3?,format_valid,0.5884,0.5227,0.6566,0.0,66
+B3,B3_v1,does a format-valid warmup fix B3?,exact_melody,0.9697,0.9444,0.9899,0.0,66
+B3,B3_v1,does a format-valid warmup fix B3?,parallels,-0.012,-0.0186,-0.006,0.0,66
+B3,B3_v1,does a format-valid warmup fix B3?,custom_v2,0.4294,0.4064,0.4521,0.0,66
+B3,B3_v1,does a format-valid warmup fix B3?,sync_frac,0.2564,0.2454,0.2678,0.0,66
+B3,B3_v1,does a format-valid warmup fix B3?,r_spicy_v2,0.0417,0.0311,0.0526,0.0,66
+B3,B3_v1,does a format-valid warmup fix B3?,final_chord_sanity,0.0576,0.0273,0.0939,0.0,55
+B3,B3_v1,does a format-valid warmup fix B3?,mean_leap_size,-0.4434,-0.8595,-0.0383,0.036,55
+B3,B3_v1,does a format-valid warmup fix B3?,voice_crossing_rate,-0.0245,-0.126,0.0748,0.622,55
+B3,B3_v1,does a format-valid warmup fix B3?,rhythmic_independence,0.027,0.0125,0.0461,0.0,55
+B2,B3,does Bach imitation help RL (rules)?,rules_reward,-0.0418,-0.0491,-0.0351,0.0,66
+B2,B3,does Bach imitation help RL (rules)?,format_valid,-0.0101,-0.0328,0.0101,0.395,66
+B2,B3,does Bach imitation help RL (rules)?,exact_melody,-0.0177,-0.0581,0.0227,0.439,66
+B2,B3,does Bach imitation help RL (rules)?,parallels,-0.1323,-0.1521,-0.113,0.0,66
+B2,B3,does Bach imitation help RL (rules)?,custom_v2,-0.1986,-0.2183,-0.1785,0.0,66
+B2,B3,does Bach imitation help RL (rules)?,sync_frac,-0.2758,-0.2869,-0.265,0.0,66
+B2,B3,does Bach imitation help RL (rules)?,r_spicy_v2,0.2723,0.242,0.3009,0.0,66
+B2,B3,does Bach imitation help RL (rules)?,final_chord_sanity,0.1697,0.102,0.2409,0.0,66
+B2,B3,does Bach imitation help RL (rules)?,mean_leap_size,-5.1852,-5.3481,-5.0238,0.0,66
+B2,B3,does Bach imitation help RL (rules)?,voice_crossing_rate,-0.5847,-0.6157,-0.5552,0.0,66
+B2,B3,does Bach imitation help RL (rules)?,rhythmic_independence,-0.6542,-0.6762,-0.6322,0.0,66
+C2,B2,"custom v2 vs rules reward, from Bach SFT",rules_reward,-0.0535,-0.0639,-0.044,0.0,66
+C2,B2,"custom v2 vs rules reward, from Bach SFT",format_valid,0.0051,-0.0152,0.0253,0.709,66
+C2,B2,"custom v2 vs rules reward, from Bach SFT",exact_melody,-0.0606,-0.101,-0.0227,0.002,66
+C2,B2,"custom v2 vs rules reward, from Bach SFT",parallels,-0.1787,-0.2071,-0.1499,0.0,66
+C2,B2,"custom v2 vs rules reward, from Bach SFT",custom_v2,0.1157,0.0879,0.1431,0.0,66
+C2,B2,"custom v2 vs rules reward, from Bach SFT",sync_frac,0.1174,0.107,0.1276,0.0,66
+C2,B2,"custom v2 vs rules reward, from Bach SFT",r_spicy_v2,0.0122,-0.0236,0.0497,0.502,66
+C2,B2,"custom v2 vs rules reward, from Bach SFT",final_chord_sanity,0.0288,-0.0293,0.0859,0.343,66
+C2,B2,"custom v2 vs rules reward, from Bach SFT",mean_leap_size,0.4971,0.4571,0.5361,0.0,66
+C2,B2,"custom v2 vs rules reward, from Bach SFT",voice_crossing_rate,0.0138,0.0056,0.0214,0.001,66
+C2,B2,"custom v2 vs rules reward, from Bach SFT",rhythmic_independence,0.284,0.2633,0.3045,0.0,66
+C2,C2_v1,reward v2 (syncopation + sus) vs v1,rules_reward,-0.0251,-0.0349,-0.0161,0.0,66
+C2,C2_v1,reward v2 (syncopation + sus) vs v1,format_valid,0.0076,-0.0152,0.0303,0.561,66
+C2,C2_v1,reward v2 (syncopation + sus) vs v1,exact_melody,0.0202,-0.0379,0.0758,0.469,66
+C2,C2_v1,reward v2 (syncopation + sus) vs v1,parallels,-0.0912,-0.1174,-0.066,0.0,66
+C2,C2_v1,reward v2 (syncopation + sus) vs v1,custom_v2,0.0885,0.0574,0.1173,0.0,66
+C2,C2_v1,reward v2 (syncopation + sus) vs v1,sync_frac,0.082,0.0716,0.0934,0.0,66
+C2,C2_v1,reward v2 (syncopation + sus) vs v1,r_spicy_v2,0.0311,-0.0046,0.0657,0.092,66
+C2,C2_v1,reward v2 (syncopation + sus) vs v1,final_chord_sanity,-0.0126,-0.0672,0.0465,0.645,66
+C2,C2_v1,reward v2 (syncopation + sus) vs v1,mean_leap_size,0.2494,0.2063,0.2906,0.0,66
+C2,C2_v1,reward v2 (syncopation + sus) vs v1,voice_crossing_rate,0.0253,0.017,0.0334,0.0,66
+C2,C2_v1,reward v2 (syncopation + sus) vs v1,rhythmic_independence,0.1279,0.108,0.1505,0.0,66
+C2_400,C2,do 200 more custom-reward steps help?,rules_reward,0.025,0.0166,0.0326,0.0,66
+C2_400,C2,do 200 more custom-reward steps help?,format_valid,-0.0051,-0.0177,0.0051,0.494,66
+C2_400,C2,do 200 more custom-reward steps help?,exact_melody,0.0253,-0.0227,0.0732,0.325,66
+C2_400,C2,do 200 more custom-reward steps help?,parallels,0.0833,0.0574,0.108,0.0,66
+C2_400,C2,do 200 more custom-reward steps help?,custom_v2,0.1264,0.0984,0.153,0.0,66
+C2_400,C2,do 200 more custom-reward steps help?,sync_frac,0.0571,0.0445,0.0694,0.0,66
+C2_400,C2,do 200 more custom-reward steps help?,r_spicy_v2,0.0976,0.0598,0.1334,0.0,66
+C2_400,C2,do 200 more custom-reward steps help?,final_chord_sanity,-0.0697,-0.1187,-0.0167,0.013,66
+C2_400,C2,do 200 more custom-reward steps help?,mean_leap_size,-0.0855,-0.1144,-0.055,0.0,66
+C2_400,C2,do 200 more custom-reward steps help?,voice_crossing_rate,0.0027,-0.0049,0.0102,0.457,66
+C2_400,C2,do 200 more custom-reward steps help?,rhythmic_independence,0.0488,0.0347,0.0625,0.0,66
+C3,B3,"custom v2 vs rules reward, from warmup",rules_reward,-0.0035,-0.0083,0.0009,0.127,66
+C3,B3,"custom v2 vs rules reward, from warmup",format_valid,-0.0227,-0.0429,-0.0051,0.015,66
+C3,B3,"custom v2 vs rules reward, from warmup",exact_melody,-0.0606,-0.1035,-0.0278,0.001,66
+C3,B3,"custom v2 vs rules reward, from warmup",parallels,0.0063,-0.0003,0.0133,0.065,66
+C3,B3,"custom v2 vs rules reward, from warmup",custom_v2,-0.0167,-0.0294,-0.0054,0.002,66
+C3,B3,"custom v2 vs rules reward, from warmup",sync_frac,-0.0266,-0.0428,-0.0109,0.0,66
+C3,B3,"custom v2 vs rules reward, from warmup",r_spicy_v2,-0.0152,-0.0269,-0.0029,0.014,66
+C3,B3,"custom v2 vs rules reward, from warmup",final_chord_sanity,-0.0121,-0.0379,0.0126,0.385,66
+C3,B3,"custom v2 vs rules reward, from warmup",mean_leap_size,0.9452,0.7464,1.1493,0.0,66
+C3,B3,"custom v2 vs rules reward, from warmup",voice_crossing_rate,-0.0777,-0.1169,-0.038,0.0,66
+C3,B3,"custom v2 vs rules reward, from warmup",rhythmic_independence,-0.0042,-0.008,-0.0005,0.019,66
+C2,C3,does Bach imitation help RL (custom)?,rules_reward,-0.0918,-0.1023,-0.0814,0.0,66
+C2,C3,does Bach imitation help RL (custom)?,format_valid,0.0177,-0.0076,0.048,0.241,66
+C2,C3,does Bach imitation help RL (custom)?,exact_melody,-0.0177,-0.0833,0.053,0.601,66
+C2,C3,does Bach imitation help RL (custom)?,parallels,-0.3172,-0.3438,-0.2926,0.0,66
+C2,C3,does Bach imitation help RL (custom)?,custom_v2,-0.0662,-0.0956,-0.0376,0.0,66
+C2,C3,does Bach imitation help RL (custom)?,sync_frac,-0.1318,-0.1483,-0.1162,0.0,66
+C2,C3,does Bach imitation help RL (custom)?,r_spicy_v2,0.2997,0.2685,0.3325,0.0,66
+C2,C3,does Bach imitation help RL (custom)?,final_chord_sanity,0.2106,0.1439,0.2808,0.0,66
+C2,C3,does Bach imitation help RL (custom)?,mean_leap_size,-5.6333,-5.7843,-5.4932,0.0,66
+C2,C3,does Bach imitation help RL (custom)?,voice_crossing_rate,-0.4931,-0.5291,-0.4557,0.0,66
+C2,C3,does Bach imitation help RL (custom)?,rhythmic_independence,-0.366,-0.3787,-0.353,0.0,66

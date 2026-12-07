@@ -245,6 +245,40 @@ def plot_ci(ci, table=None, split="test"):
     plt.close(fig)
 
 
+def plot_style_tradeoff(ci, table=None, split="test"):
+    """The custom reward's trade-off in one figure: resolved dissonances per 8 bars (r_spicy_v2 x 6;
+    the score is min(1, count / 6), so x6 recovers the count, capped at 6) and the parallels score
+    (1 = no parallel 5ths/octaves). Warmup-started runs are left out: their numbers reflect hacking."""
+    methods = ["B1", "B2", "B2_400", "C2_v1", "C2", "C2_400"]
+    d = ci[(ci["split"] == split) & ci["method"].isin(methods)]
+    if d.empty:
+        return
+    bach = table[table["method"] == "BACH_ref"].iloc[0] if table is not None and (table["method"] == "BACH_ref").any() else None
+    panels = [("r_spicy_v2", 6.0, "Resolved dissonances per 8 bars\n(7ths, 9ths, sus4 that step down to a chord tone)", "mean_r_spicy_v2"),
+              ("parallels", 1.0, "Parallels score\n(1 = no parallel 5ths/octaves on the beat)", "mean_parallels")]
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
+    for ax, (k, scale, title, bcol) in zip(axes, panels):
+        dk = d[d["metric"] == k].set_index("method").reindex(methods)
+        for x, m in enumerate(methods):
+            y, lo, hi = (scale * float(dk.loc[m, c]) for c in ("mean", "lo", "hi"))
+            ax.bar(x, y, color=COLORS.get(m), alpha=0.85)
+            ax.errorbar([x], [y], yerr=[[y - lo], [hi - y]], fmt="none", ecolor="black", capsize=3)
+            ax.text(x, hi + 0.02 * scale * (0.6 if scale > 1 else 1.0), f"{y:.2f}", ha="center", fontsize=8)
+        if bach is not None:
+            ax.axhline(scale * float(bach[bcol]), ls="--", color="grey", lw=1, label="real Bach (Bach melodies)")
+            ax.legend(fontsize=8, loc="lower right")
+        ax.set_xticks(range(len(methods)))
+        ax.set_xticklabels(methods)
+        ax.set_title(title, fontsize=10)
+        ax.set_ylim(0, scale * (1.0 if scale == 1 else 0.6))
+        ax.grid(axis="y", alpha=0.3)
+    fig.suptitle(f"{SPLIT_TITLES.get(split, split)}: the custom reward adds resolved dissonance at a cost in parallels "
+                 "(mean, 95% CI)", fontsize=10)
+    fig.tight_layout()
+    fig.savefig(os.path.join(FIG_DIR, f"style_tradeoff_{split}.png"), dpi=150)
+    plt.close(fig)
+
+
 SNAPSHOT_START = {"B2": "B1", "C2": "B1", "C2_v1": "B1", "C3": "warmup_v2_check"}  # step-0 checkpoint
 
 
@@ -368,6 +402,7 @@ def main():
             ci.to_csv(os.path.join(REPORT_DIR, "ci_table.csv"), index=False)
             contrasts.to_csv(os.path.join(REPORT_DIR, "paired_contrasts.csv"), index=False)
             plot_ci(ci, table)
+            plot_style_tradeoff(ci, table)
     if not snaps.empty:
         snaps.to_csv(os.path.join(REPORT_DIR, "results_snapshots.csv"), index=False)
         plot_snapshots(snaps, table)
