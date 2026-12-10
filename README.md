@@ -8,8 +8,7 @@ reinforcement-learning (GRPO) rewards: a **rules-only** reward (classic voice-le
 
 CS 667 course project. Spec: [PLAN.md](PLAN.md). Cluster setup: [LCC_SETUP.md](LCC_SETUP.md).
 
-**Status (2026-11-29): training and evaluation are complete.** All results below are final; the
-report and presentation are being written from `outputs/report/`.
+**Status: training, evaluation, and deliverables are complete.** See `report/` for the writeup, and `presentation/` for a powerpoint presentation.
 
 ---
 
@@ -222,4 +221,4 @@ open -a "MuseScore 4" outputs/audition/*/*.musicxml       # parts are SATB voice
   greedy, verified); held-out metrics on valid outputs only; spacing rate denominator fixed.
 - Slurm: chains use `--kill-on-invalid-dep=yes`; the model symlink step is race-safe (simultaneous job
   starts used to fail in 1 s with "File exists"); LCC's `tail` needs `-n N` with several files.
-- Git: the user commits and pushes; never commit weights, checkpoints or `data/nottingham/`.
+- Git: never commit weights, checkpoints or `data/nottingham/`.
