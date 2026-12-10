@@ -128,6 +128,52 @@ def plot_grpo_run(name, df):
     plt.close(fig)
 
 
+def plot_c2_paper(df, snaps, b1_custom_v2):
+    """Main-text report figure for the final model (C2_400). Only the reward terms this run optimized
+    (custom v2), so v1-only columns are left out. Steps 1-200 are the C2 run, continued to 400."""
+    blue, orange, aqua, yellow, magenta = "#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"
+    fig, axes = plt.subplots(1, 3, figsize=(12, 4.0), gridspec_kw={"width_ratios": [1.15, 1.15, 0.8]})
+
+    ax = axes[0]
+    ax.plot(df["step"], df["mean_reward"], color=blue, alpha=0.2, lw=1)
+    ax.plot(df["step"], smooth(df["mean_reward"]), color=blue, lw=2, label=f"training ({SMOOTH}-step avg, T=1.0)")
+    # Held-out check: the same reward on the 102 test melodies, every 50 steps (step 0 = Bach SFT start).
+    if not snaps.empty:
+        s = snaps[snaps["method"].str.startswith("C2@")].copy()
+        s["step"] = s["method"].str.split("@").str[1].astype(int)
+        s = s.sort_values("step")
+        x = [0] + s["step"].tolist()
+        y = [b1_custom_v2] + s["mean_custom_v2"].tolist()
+        ax.plot(x, y, color=orange, lw=2, marker="o", ms=6, label="test melodies (T=0.7)")
+    ax.set(xlabel="GRPO step", ylabel="custom reward (v2)", title="(a) Reward being optimized")
+    ax.legend(loc="lower right", fontsize=9, frameon=False)
+
+    ax = axes[1]
+    for col, label, c in [("rules_reward", "rules reward", blue), ("format_valid_rate", "fully valid samples", orange),
+                          ("parallels", "parallels (1 = none)", aqua), ("r_sync", "syncopation term", yellow),
+                          ("r_spicy_v2", "resolved dissonance term", magenta)]:
+        ax.plot(df["step"], smooth(df[col]), color=c, lw=2, label=label)
+    ax.set(xlabel="GRPO step", ylabel="score (0-1)", title="(b) Reward components (training)", ylim=(0, 1.02))
+    # Legend for (b) goes along the figure bottom: inside the panel it covers the curves.
+    handles, labels = ax.get_legend_handles_labels()
+
+    ax = axes[2]
+    ax.plot(df["step"], df["kl"], color=blue, lw=1.5)
+    ax.set(xlabel="GRPO step", ylabel="KL to Bach SFT start (k3)", title="(c) Drift from start", ylim=(0, None))
+
+    for ax in axes:
+        ax.axvline(200, color="#9c9c9c", ls="--", lw=1)  # C2 (200 steps) continued to 400
+        ax.grid(alpha=0.25, lw=0.6)
+        ax.spines[["top", "right"]].set_visible(False)
+    axes[0].text(203, axes[0].get_ylim()[1], "C2 ends,\ncontinued", va="top", fontsize=8, color="#6b6b6b")
+    fig.legend(handles, labels, loc="lower center", ncol=5, fontsize=9, frameon=False,
+               title="(b) components:", title_fontsize=9, alignment="left")
+    fig.tight_layout(rect=(0, 0.1, 1, 1))
+    for ext in ("pdf", "png"):
+        fig.savefig(os.path.join(FIG_DIR, f"c2_400_training.{ext}"), dpi=200)
+    plt.close(fig)
+
+
 def plot_grpo_compare(grpo):
     """Overlay all GRPO runs (training samples). The optimized reward has a different scale for rules
     (0-1) and custom (-0.3-1.7) runs, so the rules reward (logged for every run) is shown alongside it."""
@@ -406,6 +452,9 @@ def main():
     if not snaps.empty:
         snaps.to_csv(os.path.join(REPORT_DIR, "results_snapshots.csv"), index=False)
         plot_snapshots(snaps, table)
+    if "c2_custom_v2_400" in grpo and not table.empty:
+        b1 = table[(table["method"] == "B1") & (table["split"] == "test")]["mean_custom_v2"]
+        plot_c2_paper(grpo["c2_custom_v2_400"], snaps, float(b1.iloc[0]) if len(b1) else float("nan"))
     if not summary.empty:
         summary.to_csv(os.path.join(REPORT_DIR, "grpo_summary.csv"), index=False)
 

@@ -1,0 +1,346 @@
+\documentclass{article}
+
+% "preprint" puts your name on the paper and removes the review line numbers,
+% without claiming NeurIPS acceptance (which "final" would print in the footer).
+\usepackage[preprint]{neurips_2026}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{amsmath}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{flafter}             % a float never appears before its place in the text
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\intextsep}{8pt plus 2pt minus 2pt}
+% All figures live in report/figures/ so the report folder uploads to Overleaf as-is.
+\graphicspath{{figures/}}
+
+\title{DeepKat: Post-Training a Small Language Model\\for Four-Part A Cappella Harmony with GRPO}
+
+\author{%
+  Matthew Jones \\
+  Department of Computer Science\\
+  University of Kentucky\\
+  \texttt{matthew.stuart.jones@icloud.com} \\
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Arranging four-part vocal harmony requires extensive music-theory knowledge, and a cappella arranging adds syncopated rhythms and colorful chords. I post-train a small language model (Qwen3-0.6B-Base) to accept an 8-bar soprano melody and write alto, tenor, and bass lines in an a cappella style. I compare two starting points, a Bach-based supervised fine-tune (SFT) and a format-only warmup with no musical content, crossed with two Group Relative Policy Optimization (GRPO) rewards, a music-theory rules reward and a custom a cappella style reward. RL with the rules reward improves on imitation alone. Without imitation, RL hacks the reward: those models earn the highest reward but fail held-out voice-leading checks. The custom reward raises syncopation roughly twelvefold (1.1\% to 13.0\% of off-beats) and held-out rhythmic independence from 0.30 to 0.58, with validity at 99\%.
+\end{abstract}
+
+% ===========================================================================
+\section{Introduction}
+\label{sec:intro}
+Arranging four-part Soprano, Alto, Tenor, Bass (SATB) harmony requires knowledge of music theory. The goal of this project is a tool that accepts an 8-bar melody (the soprano line) and writes alto, tenor, and bass lines that are singable and characteristic of a cappella music: rhythmically independent lines, syncopation, and dissonance that resolves (Figure~\ref{fig:task}, Appendix~\ref{app:examples}).
+
+This is a sequential decision-making problem: generation is a token-level Markov decision process (state: the prompt plus tokens so far; action: the next token; policy: the language model), and since a harmonization can only be judged once complete, the reward is terminal. SFT on Bach chorales, a standard public corpus of four-part harmonizations, can only teach imitation of Bach, whereas RL can push the model toward a style no available dataset represents.
+
+The work is organized around four research questions: (1) Can a small LLM learn SATB harmony from Bach? (2) Does RL with music-theory rules improve on imitation? (3) Does imitation matter as a starting point for RL? (4) Can a custom reward push the model toward an a cappella style? The contributions are a text format and pipeline for SATB harmonization with a 0.6B-parameter LLM (SFT followed by a custom GRPO loop); a custom a cappella reward with anti-hacking design (a quality gate, banded syncopation credit, and credit for dissonance only when it resolves); and a controlled $2{\times}2$ comparison (starting point $\times$ reward) evaluated with held-out metrics that no reward sees, which exposes reward hacking.
+
+% ===========================================================================
+\section{Related work}
+\label{sec:related}
+DeepBach harmonizes a soprano melody with steerable LSTMs, and its authors report that listeners often could not tell its output from Bach \citep{hadjeres2017deepbach}; Coconet fills in missing chorale parts with a convolutional network \citep{huang2017coconet}. Both imitate Bach and cannot be steered toward another style.
+
+RL has also been applied to music. Sequence Tutor (RL Tuner) rewards music-theory rules and adds a KL penalty to a pretrained model, using an LSTM trained with deep Q-learning on single melodies \citep{jaques2017sequence}; my rules reward follows this idea. RL-Duet applies RL to two-part accompaniment \citep{jiang2020rlduet}, and SMART applies GRPO to symbolic piano music with an audio aesthetics model as the reward \citep{jonason2025smart}. In contrast, I steer an LLM harmonizer toward a new style with explicit, interpretable rules rather than a learned taste model; to my knowledge, none of these works does so.
+
+GRPO was introduced for LLM post-training in DeepSeekMath \citep{shao2024deepseekmath}. It differs from PPO \citep{schulman2017ppo}, which needs a learned critic as its baseline, by using the mean reward of a group of sampled outputs instead. I adapt the LLM with LoRA \citep{hu2022lora}. Reward hacking is a known failure mode of RL.
+
+% ===========================================================================
+\section{Task, data and text representation}
+\label{sec:data}
+
+\subsection{Music as text}
+I chose SATB over the TTBB voicing common in a cappella because existing datasets are SATB, and 8 bars because it is a natural phrase length in 4/4 music and keeps the output within a manageable token budget. Music is in 4/4 on an 8th-note grid and is written as text, one line per 8th note, with one token for each voice S, A, T, B (Figure~\ref{fig:music_as_text}). A pitch token gives the note name and octave (sharps for chromatic notes, e.g.\ \texttt{G\#3}); the tokens \texttt{\_}, \texttt{.}, and \texttt{|} mean a held note, a rest, and a bar line. A prompt is the 8-bar melody (about 150 tokens) followed by the cue \texttt{HARMONY}; the completion is 64 lines of S, A, T, B tokens (525 tokens plus a stop token), in which the model must copy the soprano and invent the other three parts. Part ranges follow choral practice: S C4--A5, A F3--D5, T C3--A4, B C2--D4. I added 46 pitch tokens to Qwen's vocabulary, and LoRA trains their embedding rows.
+
+\begin{figure}[!htbp]
+  \centering
+  \scriptsize
+  \begin{minipage}[t]{0.17\linewidth}
+  \textbf{Prompt}
+\begin{verbatim}
+G4
+_
+E4
+G4
+C5
+...
+HARMONY
+\end{verbatim}
+  \end{minipage}
+  \hspace{0.05\linewidth}
+  \begin{minipage}[t]{0.3\linewidth}
+  \textbf{Completion (S A T B)}
+\begin{verbatim}
+G4 C4 G3  E3
+_  _  _   _
+E4 C4 G#3 F3
+G4 _  _   E3
+C5 C4 A3  F3
+...
+\end{verbatim}
+  \end{minipage}
+  \caption{Music as text, one line per 8th note (\texttt{\_} hold, \texttt{.} rest, \texttt{|} bar line). The completion's first column repeats the prompt melody.}
+  \label{fig:music_as_text}
+\end{figure}
+
+\subsection{Data}
+\label{sec:datasec}
+Bach chorales supply the SFT targets (2,777 training examples after transposition). RL needs only melodies, so folk tunes serve as GRPO prompts (916 Nottingham windows) and test sets (102 unseen Nottingham windows and 51 Essen windows from a different corpus). Every split is by whole tune or chorale, so overlapping windows never cross splits (Table~\ref{tab:data}, Appendix~\ref{app:data}). I did no pretraining and only post-trained Qwen3 (SFT, then RL).
+
+% ===========================================================================
+\section{Method}
+\label{sec:method}
+Figure~\ref{fig:pipeline} summarizes the pipeline, and Table~\ref{tab:methods} (Appendix~\ref{app:hparams}) lists the methods; each comparison isolates one variable.
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.42\linewidth]{pipeline_diagram.png}
+  \caption{Pipeline. Two starting points (Bach SFT and format warmup) are crossed with two GRPO rewards (rules and custom a cappella), and outputs are evaluated on unseen folk melodies.}
+  \label{fig:pipeline}
+\end{figure}
+
+\subsection{Model and starting points}
+The base model is Qwen3-0.6B-Base \citep{yang2025qwen3}, adapted with LoRA \citep{hu2022lora} ($r{=}32$, $\alpha{=}64$, all attention and MLP projections; about 3.3\% of weights trained). The pipeline uses PyTorch \citep{paszke2019pytorch}, Transformers \citep{wolf2020transformers}, PEFT \citep{mangrulkar2022peft}, and music21 \citep{cuthbert2010music21}, and ran on A100 GPUs on the University of Kentucky's LCC cluster.
+
+\textbf{Bach SFT (B1)} trains for 2 epochs (348 optimizer steps, about 5 minutes) on 2,777 Bach examples. Validation loss on held-out chorales falls from 0.53 to 0.29 and tracks training loss, so it is not overfitting (Figure~\ref{fig:sftloss}, Appendix~\ref{app:curves}).
+
+\textbf{Format warmup} teaches the output format while imparting no musical knowledge: its examples use the real melody as the soprano and \emph{random} in-range alto, tenor, and bass notes, for about 300 melodies. One epoch (19 steps) did not teach the format (0\% valid), so I used 20 epochs (380 steps), which reached 69\% valid. This is the control for RQ3; its random inner voices later proved consequential (Section~\ref{sec:results}).
+
+\subsection{GRPO}
+For each melody the policy samples a group of $G{=}8$ harmonizations, each with reward $r_i$ and advantage $A_i = (r_i - \bar r_g)/\sigma_g$, where $\bar r_g$ and $\sigma_g$ are the group's mean and standard deviation. The loss is
+\[
+\mathcal{L} = -\frac{1}{|o|}\sum_t A_i \log \pi_\theta(o_t \mid \cdot) + \beta\,\mathrm{KL}_{k3}(\pi_\theta \,\|\, \pi_{\text{ref}}), \qquad \beta = 0.02 .
+\]
+The first term raises the probability of tokens in good harmonizations and lowers it for bad ones; the second is a KL penalty that limits drift from the frozen starting checkpoint. I use the k3 estimator \citep{schulman2020kl} because it is non-negative and low-variance, whereas k1 has zero expected gradient when the policy equals the reference. Dividing by $\sigma_g$ makes easy and hard melodies push the weights equally. Each step uses 4 melodies $\times$ 8 samples at temperature 1.0, learning rate $10^{-5}$, and one update per batch (so PPO's clipping is inactive). These common LoRA RL settings were left untuned because early runs were stable and identical settings keep comparisons fair. Final models trained for 200 and 400 steps. A custom loop (not TRL's trainer) gives control over the completion mask, KL estimator, and checkpoint resumption.
+
+\subsection{Rewards}
+Two rewards were designed, a rules reward in the spirit of \citet{jaques2017sequence} and an a cappella style reward, both computed on a complete harmonization.
+\begin{equation}
+r_\text{rules} = 0.2\,\text{format} + 0.2\,\text{range} + 0.3\,\text{parallels} + 0.3\,\text{melody}
+\end{equation}
+Format rewards a parseable output, range rewards notes inside each part's range, and melody rewards copying the soprano. Parallels penalizes parallel fifths and octaves, which make voices stop sounding independent (checked on quarter-note beats). Real Bach scores 0.98, so the reward is a valid measure of correct arranging.
+\begin{equation}
+r_\text{custom} = r_\text{rules} + g\,(0.3\,r_\text{sync} + 0.4\,r_\text{spicy}) - 0.3\,r_\text{repeat}, \qquad g = \mathbb{1}[r_\text{rules} \ge 0.8]
+\end{equation}
+Three guards limit reward hacking. The gate $g$ grants the style bonus only when the rules reward is at least 0.8, so broken music earns no style credit. The bonuses are banded and capped, so more is not always better: $r_\text{sync}$ rewards syncopation, the fraction of off-beats on which an inner voice attacks a note and holds it across the next beat; credit is full between 15\% and 35\% and falls to zero at 70\%, so syncopating everything earns nothing (Bach: 2.5\%). $r_\text{spicy}$ rewards ``colorful'' chords (a 7th, a 9th, or the fourth of a sus4) only if the dissonant voice then steps down one or two semitones onto a chord tone, capped at six per 8 bars. Finally, $r_\text{repeat}$ penalizes reused chord progressions and an inner voice stuck re-attacking one note.
+
+The first version (v1) used a rhythm term defined as the fraction of off-beats on which an inner voice moves. A reward-variance diagnostic run before training showed it equals 1.0 for any parseable output (and for 80\% of real Bach), so it measured validity rather than rhythm. v2 replaces it with the banded syncopation term and extends $r_\text{spicy}$ to credit resolved 4--3 suspensions, and v1 is kept as the ablation C2\_v1 (Appendix~\ref{app:reward}).
+
+\subsection{Experimental design}
+The main experiment is a $2{\times}2$ design (B2, B3, C2, C3): B is the rules reward, C the custom reward, and 2 and 3 are the Bach SFT and warmup starts. Additional models are B0 (untrained base), B1 (Bach SFT only), the ablations B3\_v1 and C2\_v1, and the 400-step continuations B2\_400 and C2\_400. Runs share the step budget, seed (2026), and prompts.
+
+% ===========================================================================
+\section{Evaluation protocol}
+\label{sec:eval}
+Models are evaluated on 102 Nottingham and 51 Essen test melodies with 3 samples each at temperature 0.7, a common choice for a model's typical best output (training used 1.0 for variety within each group). Reward-side metrics are those training could optimize: rules reward, syncopation, and resolved dissonance. The held-out metrics are never part of any reward: voice crossing, spacing, mean leap size of the alto, tenor, and bass, final-chord sanity, rhythmic independence, Jensen--Shannon divergence (JSD) of chord bigrams from Bach \citep{lin1991divergence}, and chord-bigram diversity (definitions in Appendix~\ref{app:metrics}). If a model scores well on reward but badly on held-out metrics, it is gaming the reward.
+
+JSD asks whether the model uses Bach's chord progressions: 0 means identical to Bach's distribution and 1 means no overlap (real Bach scores 0.27 against its own training distribution, the practical floor). JSD replaces KL because KL is infinite whenever the model uses a progression Bach never used. Held-out metrics use valid outputs only, and JSD and diversity use 30 valid outputs per method. Confidence intervals are 95\% cluster bootstrap intervals over melodies (2,000 resamples), since a melody's samples are correlated; paired comparisons reuse the same resamples.
+
+% ===========================================================================
+\section{Results}
+\label{sec:results}
+\input{tables/main_results}
+
+Table~\ref{tab:main} reports all methods; differences below are paired contrasts with 95\% bootstrap intervals in brackets (Figure~\ref{fig:ci}, Appendix~\ref{app:full}, plots every method with its interval).
+
+\paragraph{RQ1: learning SATB from Bach.}
+A small LLM can learn SATB harmony from Bach. The untrained base model (B0) never produces a valid harmonization (0\% valid, rules reward 0.04). After Bach SFT (B1), 87\% of outputs are valid and the rules reward rises by 0.79 [0.77, 0.81]. B1's voice crossing (4\%) matches real Bach (4\%), and its leap size (2.1 semitones) is close to Bach's (2.3).
+
+\paragraph{RQ2: RL with rules versus imitation.}
+RL with the rules reward improves on imitation. B2 improves on B1 in rules reward by 0.12 [0.11, 0.14], with validity rising from 87\% to 98\%, a parallels gain of 0.36 [0.33, 0.39], and smoother lines (mean leap $-$0.59 [$-$0.64, $-$0.54]). The cost is stylistic: the final-chord metric falls by 0.12 [$-$0.17, $-$0.07] and the harmony drifts from Bach's vocabulary (JSD 0.48 to 0.67), so RL improves what it is paid for and drifts on what it is not. Doubling training to 400 steps did not help the rules reward (+0.001 [$-$0.01, +0.01]) and lowered exact melody copying from 94\% to 86\%.
+
+\paragraph{RQ3: does imitation matter? (reward hacking)}
+Imitation is what keeps RL honest. The runs started from the format warmup (B3 and C3) earn the highest rules reward of any model (0.99), yet fail the held-out checks: their voices cross 63\% and 56\% of the time (Bach: 4\%), their leaps are about three times larger (6.8 and 7.7 versus 2.1 semitones for B1; B2 versus B3: $-$5.19 [$-$5.35, $-$5.02]), over 40\% of valid outputs space adjacent upper voices more than an octave apart (B2: 6\%), and their JSD from Bach is 0.98--0.99, meaning almost no shared chord progressions. The rules reward says what not to do, so a policy that starts from random inner voices can find outputs that break nothing the reward checks but are not music; Bach SFT supplies the prior the reward cannot. Only the held-out metrics reveal this, and RL could not repair it during training (Figure~\ref{fig:snapshots}) because those metrics were never rewarded.
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.76\linewidth]{snapshots_3panel.png}
+  \caption{Test-set metrics over GRPO training (step 0 is the starting checkpoint; all six panels in Appendix~\ref{app:curves}). The warmup-started run (C3) holds the highest custom reward from the start, but its held-out leap size and JSD from Bach stay far from Bach throughout. Runs started from Bach SFT (B2, C2, C2\_v1) stay near Bach on leap size.}
+  \label{fig:snapshots}
+\end{figure}
+
+\paragraph{RQ4: the a cappella reward.}
+The custom reward moves the model toward a cappella style. Comparing C2 with B2 (both from Bach SFT), syncopation rises by 0.117 [0.107, 0.128], from 1.1\% to 13.0\% of off-beats (about twelve times B2's level and five times Bach's), and held-out rhythmic independence rises from 0.30 to 0.58, which confirms that the reward changed the rhythm rather than being gamed. Validity is unchanged (99\%) and voice crossing stays near Bach's (6\%). C2\_400 reaches 0.19 syncopation and 0.63 rhythmic independence (Bach: 0.43) and uses resolved dissonance about as often as Bach, 2.6 per 8 bars for both (B1: 1.0, B2: 1.9; Table~\ref{tab:main}). The cost is the predicted trade-off between rule-following and style: parallels fall by 0.18 [$-$0.21, $-$0.15] and the rules reward by 0.05 [$-$0.06, $-$0.04] (Figure~\ref{fig:tradeoff}, Appendix~\ref{app:full}). Figure~\ref{fig:c2curve} shows the custom reward still rising at 400 steps, driven by syncopation and resolved dissonance, while KL to the starting checkpoint stays at or below about 0.12.
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.84\linewidth]{c2_400_training.pdf}
+  \caption{GRPO training of the final model, C2\_400 (Bach SFT $\to$ custom reward). Steps 1--200 are the C2 run, continued to 400 at the dashed line. (a) Custom reward on training samples (light: per step; dark: 10-step average) and on the 102 test melodies every 50 steps. (b) Components on training samples. (c) k3 KL to the Bach SFT starting point.}
+  \label{fig:c2curve}
+\end{figure}
+
+\paragraph{Reward design, training length, and generalization.}
+Reward design mattered: v1 barely changed rhythm (C2\_v1 syncopation 0.046), and v2 adds 0.082 [0.072, 0.093] over it. Continuing C2 to 400 steps raised the rules reward by 0.025 [0.017, 0.033], syncopation by 0.057 [0.045, 0.069], and resolved dissonance from 1.9 to 2.6 per 8 bars, at a cost in final-chord score ($-$0.07 [$-$0.12, $-$0.02]) and Bach-likeness (JSD 0.65 to 0.74); I stopped at 400 steps because these held-out metrics had begun to move the wrong way. The pattern generalizes to the unseen Essen corpus (C2\_400 syncopation 0.21 and rhythmic independence 0.64, versus 0.02 and 0.30 for B2; Appendix~\ref{app:full}), and chord-bigram diversity rises with RL (B1 0.53 to C2\_400 0.85), so there is no mode collapse.
+
+% ===========================================================================
+\section{Limitations and future work}
+\label{sec:limits}
+Each method has one training seed, so intervals cover melody and sampling variation but not run-to-run variation, and there are no human ratings. The final-chord metric is unreliable on 8-bar windows that often do not end on a cadence (0.18--0.34 for all models, versus 0.82 for Bach), so it is used only to compare methods. The scope is 8 bars of 4/4 on an 8th-note grid, and I did not run DeepBach head-to-head because its framing differs. Future work includes a blind listening study with singers, more seeds and longer runs (the C2 reward was still rising), vocal percussion, and longer songs and other meters.
+
+% ===========================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+A 0.6B-parameter LLM can learn four-part SATB harmony from text. Without imitation, RL hacks the reward: the resulting models score highest on the reward and worst on held-out musical quality. A carefully designed, gated and banded style reward moves the arrangements toward a cappella style in a measurable way that held-out metrics verify.
+
+% ===========================================================================
+\begin{ack}
+Training used the LCC cluster at the University of Kentucky Center for Computational Sciences. This work was completed for CS 667 (Sequential Decision Making).
+\end{ack}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+% ===========================================================================
+\appendix
+
+\section{Data}
+\label{app:data}
+\input{tables/data}
+
+\section{Full results}
+\label{app:full}
+Figure~\ref{fig:essen} shows the Essen results (51 melodies from a corpus never used in training), which follow the same pattern as the Nottingham test set: the warmup-started runs (B3, C3) have high syncopation and rhythmic independence but a JSD near 1, and the Bach-started custom-reward runs (C2, C2\_400) have more syncopation and resolved dissonance than B2. The full results table, paired-contrast table, and confidence intervals are in \texttt{outputs/report/} (\texttt{summary.md}, \texttt{paired\_contrasts.csv}, \texttt{ci\_table.csv}).
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=\linewidth]{ci_test.png}
+  \caption{Reward-side and held-out metrics for each method on the 102 Nottingham test melodies (mean and 95\% bootstrap CI over melodies). Dashed lines mark real Bach on Bach's own melodies.}
+  \label{fig:ci}
+\end{figure}
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.8\linewidth]{style_tradeoff_test.png}
+  \caption{Resolved dissonances per 8 bars (left; 7ths, 9ths, and sus4 that step down to a chord tone) and parallels score (right; 1 means no parallel fifths or octaves on the beat) on the 102 test melodies. The custom reward adds resolved dissonance at a cost in parallels. Dashed lines mark real Bach on Bach's melodies.}
+  \label{fig:tradeoff}
+\end{figure}
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{results_essen_style.png}
+  \caption{Style and held-out metrics on 51 Essen melodies (a different corpus, $T{=}0.7$) for all methods.}
+  \label{fig:essen}
+\end{figure}
+
+\section{Training curves}
+\label{app:curves}
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{snapshots_test.png}
+  \caption{Full version of the held-out-over-training figure: all six test-set metrics at every 50 GRPO steps.}
+  \label{fig:snapshotsfull}
+\end{figure}
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.48\linewidth]{sft_bach_loss.png}
+  \hfill
+  \includegraphics[width=0.48\linewidth]{warmup_v2_loss.png}
+  \caption{Training and validation loss for Bach SFT (left, B1) and for the 20-epoch format warmup (right). Loss is the negative log-probability of the correct next token, summed over format tokens, the soprano copy, and the alto, tenor, and bass tokens. The format warmup's loss stays higher because its random inner voices carry no learnable musical structure.}
+  \label{fig:sftloss}
+\end{figure}
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=\linewidth]{grpo_compare.png}
+  \caption{GRPO training curves for all runs.}
+  \label{fig:grpocompare}
+\end{figure}
+Table~\ref{tab:grpo} summarizes the GRPO runs. Rewards are on each run's own reward scale, so they are not comparable between rules and custom runs, or between custom v1 and v2.
+\begin{table}[!htbp]
+  \caption{GRPO runs: mean training reward over the first and last 25 steps (training samples, $T{=}1.0$), the last-25-step KL to the starting checkpoint, and seconds per step.}
+  \label{tab:grpo}
+  \centering
+  \small
+  \begin{tabular}{@{}lrrrrr@{}}
+    \toprule
+    Run & Steps & Reward (first 25) & Reward (last 25) & KL (last 25) & s/step \\
+    \midrule
+    B2 rules & 200 & 0.814 & 0.903 & 0.065 & 30.3 \\
+    B2\_400 rules & 400 & 0.814 & 0.929 & 0.089 & 30.2 \\
+    B3\_v1 rules (1-epoch warmup) & 200 & 0.610 & 0.759 & 0.082 & 30.8 \\
+    B3 rules (20-epoch warmup) & 200 & 0.907 & 0.969 & 0.105 & 29.7 \\
+    C2\_v1 custom v1 & 200 & 0.977 & 1.214 & 0.077 & 29.9 \\
+    C2 custom v2 & 200 & 0.940 & 1.204 & 0.077 & 30.4 \\
+    C2\_400 custom v2 & 400 & 0.940 & 1.302 & 0.101 & 30.7 \\
+    C3 custom v2 (warmup) & 200 & 1.024 & 1.198 & 0.087 & 29.9 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Hyperparameters and compute}
+\label{app:hparams}
+\begin{table}[!htbp]
+  \caption{Methods compared. B2 and C2 were also continued to 400 GRPO steps. Two ablations are not listed: B3\_v1 (a 1-epoch warmup) and C2\_v1 (the first version of the custom reward).}
+  \label{tab:methods}
+  \centering
+  \small
+  \begin{tabular}{@{}llll@{}}
+    \toprule
+    ID & Starting point & RL reward & Question it answers \\
+    \midrule
+    B0 & Base model, 2-shot prompt & none & Can the model do the task untrained? \\
+    B1 & Bach SFT & none & What does imitation alone achieve? \\
+    B2 & Bach SFT & Rules & Does RL improve on imitation? \\
+    B3 & Format warmup & Rules & Does imitation matter for RL? \\
+    C2 & Bach SFT & Custom a cappella & Does the custom reward change the style? \\
+    C3 & Format warmup & Custom a cappella & Does imitation matter with the custom reward? \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+\begin{table}[!htbp]
+  \caption{Hyperparameters. All runs use seed 2026 and bf16 precision on an A100 GPU (LCC cluster, Slurm).}
+  \label{tab:hparams}
+  \centering
+  \small
+  \begin{tabular}{@{}ll@{}}
+    \toprule
+    Component & Setting \\
+    \midrule
+    Base model & Qwen3-0.6B-Base, plus 46 new pitch tokens \\
+    LoRA & $r{=}32$, $\alpha{=}64$, all attention and MLP projections; new token rows trained \\
+    Bach SFT & 2 epochs, 348 optimizer steps (about 5 min), effective batch 16 \\
+    Format warmup & about 300 synthetic examples, 20 epochs (380 steps), about 5 min \\
+    GRPO & $G{=}8$, 4 melodies per step, $T{=}1.0$, lr $10^{-5}$, $\beta{=}0.02$, 1 update per batch \\
+    GRPO length & 200 steps (about 1.7 h, 30 s/step); 400 for B2\_400 and C2\_400 \\
+    Evaluation & $T{=}0.7$, 3 samples per melody, 2,000 bootstrap resamples \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Reward details and diagnostics}
+\label{app:reward}
+The reward terms are defined in Section~\ref{sec:method}. The v1 rhythm term (fraction of off-beats on which an inner voice moves) equals 1.0 for every parseable output, and real Bach harmonizations reach 1.0 on 80\% of windows, so within a group it gave GRPO almost no signal. The within-group reward-variance check that exposed this ran on the C2 and C3 starting checkpoints before training. The reward is covered by unit tests that check the anti-hacking behavior: unresolved 7ths score 0, a repeated spicy chord is capped and penalized, syncopation on every off-beat earns nothing, and a plain consonant chorale scores approximately the rules reward.
+
+\section{Metric definitions}
+\label{app:metrics}
+\emph{Voice crossing} is the rate at which a lower part sings a higher note than a part above it. \emph{Spacing} is the fraction of time steps where adjacent upper voices (soprano--alto or alto--tenor) are more than an octave (12 semitones) apart; choirs avoid this because it sounds hollow, and tenor--bass gaps are allowed, as is standard practice (Bach: 1.3\%). \emph{Leap size} is the mean absolute interval, in semitones, between consecutive notes of the alto, tenor, and bass. \emph{Final-chord sanity} is 1 when the last beat is a consonant triad containing the final soprano note. \emph{Rhythmic independence}, among time steps where at least one of the alto, tenor, or bass starts a note, is the fraction where those voices do not all start together. \emph{JSD} is computed on chord bigrams: for every beat I take the chord (bass pitch class and pitch-class set), pair it with the next chord, and transpose each pair so the first chord's bass is 0, so the same progression in any key is one bigram. The distribution over 30 model outputs is compared with the distribution over the Bach training chorales using Jensen--Shannon divergence in bits. I do not compare against Bach's harmonization of the same melody, because Bach never harmonized these folk tunes. \emph{Diversity} is the number of distinct chord bigrams divided by the total, averaged over outputs.
+
+\section{Example outputs}
+\label{app:examples}
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.62\linewidth]{task_overview.png}
+  \caption{The task. DeepKat, a fine-tuned LLM, takes an 8-bar melody and returns a four-part harmonization. The soprano line is copied unchanged; the alto, tenor, and bass lines (shaded) are generated.}
+  \label{fig:task}
+\end{figure}
+Figure~\ref{fig:scores} shows score excerpts of one test melody harmonized by B1, B2, C3, and C2\_400. The audio and MusicXML exports are in the project repository.
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.48\linewidth]{b1_bach_imitation.pdf}
+  \hfill
+  \includegraphics[width=0.48\linewidth]{b2_rules_reward.pdf}\\[4pt]
+  \includegraphics[width=0.48\linewidth]{c3_reward_hacking.pdf}
+  \hfill
+  \includegraphics[width=0.48\linewidth]{c2_my_model.pdf}
+  \caption{Score excerpts for one test melody: B1 (Bach imitation), B2 (rules RL), C3 (format warmup with custom reward, reward hacking), and C2\_400 (final model).}
+  \label{fig:scores}
+\end{figure}
+
+\end{document}

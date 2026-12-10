@@ -1,0 +1,31 @@
+% Data table (Section 3.2). Use with \input{tables/data}. Numbers from the data-prep gates
+% (README section 2, presentation slide 6).
+\begin{table}[tb]
+  \caption{Data sources. Every split is by whole tune or chorale, so overlapping 8-bar windows of the same
+  piece never appear on both sides (a unit test also checks for exact and transposed melody overlap).
+  Nottingham and Essen provide melodies only, with no reference harmonization.}
+  \label{tab:data}
+  \centering
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}p{0.17\linewidth} p{0.31\linewidth} p{0.28\linewidth} p{0.18\linewidth}@{}}
+    \toprule
+    Dataset & Raw $\to$ kept & Split & Used for \\
+    \midrule
+    Bach chorales \citep{cuthbert2010music21}
+      & 371 chorales $\to$ 257 in 4/4 with four voices $\to$ 708 eight-bar windows
+      & By chorale: 231 train / 26 val. Transposed $\pm$1--2 semitones when in range: 2,777 train / 339 val examples
+      & SFT targets; real-Bach reference (74 val windows) \\
+    \addlinespace
+    Nottingham folk tunes \citep{foxley_nottingham}
+      & 1,034 tunes $\to$ 537 in 4/4 $\to$ 1,222 windows $\to$ 1,042 after rhythm/range filters $\to$ 1,018 after de-duplication
+      & By tune: 916 RL-train windows (370 tunes) / 102 test windows (46 tunes)
+      & GRPO prompts; main test set \\
+    \addlinespace
+    Essen folk songs \citep{schaffrath1995essen}
+      & 74 windows $\to$ 51 (23 dropped for off-grid rhythms)
+      & Evaluation only
+      & Second test set (unseen corpus) \\
+    \bottomrule
+  \end{tabular}
+\end{table}

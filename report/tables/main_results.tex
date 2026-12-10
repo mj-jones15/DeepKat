@@ -1,0 +1,46 @@
+% Main results table. Use with \input{tables/main_results} where the table should go.
+% Needs \usepackage{booktabs} (already loaded). Every number is from outputs/report/results_table.csv
+% (Nottingham test split; Bach row from the bach_val split). Means over all outputs (102 melodies x 3
+% samples); held-out columns over valid outputs only; JSD and diversity on 30 valid outputs.
+% Resolved dissonances = mean r_spicy_v2 x 6 (the cap), i.e. resolved 7th/9th/sus4 chords per 8 bars.
+\begin{table}[tb]
+  \caption{Results on the 102 unseen Nottingham test melodies (3 samples each, $T{=}0.7$). \textbf{Reward-side} columns are what training could see; \textbf{held-out} columns are never part of any reward. Step counts are GRPO steps. Runs started from the format warmup ($\dagger$) reach the highest rules reward but fail the held-out voice-leading checks (reward hacking); C2\_400 (bold) is the final model.}
+  \label{tab:main}
+  \centering
+  \small
+  \setlength{\tabcolsep}{3.6pt}
+  \begin{tabular}{@{}l cccc ccccc@{}}
+    \toprule
+    & \multicolumn{4}{c}{Reward-side} & \multicolumn{5}{c}{Held-out (never in a reward)} \\
+    \cmidrule(lr){2-5} \cmidrule(l){6-10}
+    Method & Rules $\uparrow$ & Valid $\uparrow$ & Sync. & Diss. & Cross $\downarrow$ & Leap & Rhy.\ ind. & JSD $\downarrow$ & Div.\ $\uparrow$ \\
+    \midrule
+    Real Bach$^\ddagger$          & 0.98 & 100\% & 0.025 & 2.6 & 4\%  & 2.3 & 0.43 & 0.27 & 0.33 \\
+    \addlinespace
+    \multicolumn{10}{@{}l}{\textit{No RL}} \\
+    B0 base, 2-shot         & 0.04 & 0\%   & --    & --  & --   & --  & --   & --   & --   \\
+    B1 Bach SFT                   & 0.83 & 87\%  & 0.010 & 1.0 & 4\%  & 2.1 & 0.33 & 0.48 & 0.53 \\
+    \addlinespace
+    \multicolumn{10}{@{}l}{\textit{Bach SFT $\to$ GRPO}} \\
+    B2 rules (200)           & 0.95 & 98\%  & 0.011 & 1.9 & 5\%  & 1.6 & 0.30 & 0.67 & 0.70 \\
+    B2\_400 rules (400)      & 0.95 & 98\%  & 0.025 & 1.6 & 4\%  & 1.8 & 0.47 & 0.74 & 0.78 \\
+    C2\_v1 custom v1 (200)   & 0.92 & 98\%  & 0.046 & 1.7 & 4\%  & 1.8 & 0.45 & 0.65 & 0.70 \\
+    C2 custom v2 (200)       & 0.90 & 99\%  & 0.130 & 1.9 & 6\%  & 2.1 & 0.58 & 0.65 & 0.76 \\
+    \textbf{C2\_400 custom v2 (400)}
+                                  & 0.93 & 98\%  & 0.186 & 2.6 & 6\%  & 2.0 & 0.63 & 0.74 & 0.85 \\
+    \addlinespace
+    \multicolumn{10}{@{}l}{\textit{Format warmup $\to$ GRPO (no Bach)}} \\
+    B3\_v1 rules, 1-ep.\ warmup$^\dagger$  & 0.82 & 39\% & 0.031 & 0.0 & 66\% & 7.2 & 0.92 & 0.99 & 0.29 \\
+    B3 rules$^\dagger$            & 0.99 & 99\%  & 0.290 & 0.2 & 63\% & 6.8 & 0.95 & 0.98 & 0.86 \\
+    C3 custom v2$^\dagger$        & 0.99 & 97\%  & 0.262 & 0.1 & 56\% & 7.7 & 0.95 & 0.99 & 0.87 \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{3pt}
+  \parbox{\linewidth}{\footnotesize
+  Rules: rules reward (0--1). Valid: fully parseable outputs. Sync.: fraction of off-beats where an inner voice
+  attacks and holds across the beat. Diss.: resolved dissonances (7th, 9th, sus4) per 8 bars. Cross: voice-crossing
+  rate. Leap: mean leap of A/T/B in semitones. Rhy.\ ind.: rhythmic independence of the voices. JSD: chord-bigram
+  divergence from Bach (lower = more Bach-like). Div.: chord-bigram diversity.
+  $^\ddagger$Scored on Bach's own 74 validation melodies: a reference, not the same melodies.}
+\end{table}

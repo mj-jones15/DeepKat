@@ -153,6 +153,7 @@ Full table with every metric: paired_contrasts.csv. CIs per method: ci_table.csv
 
 ## Figures
 
+- figures/c2_400_training.png
 - figures/ci_test.png
 - figures/grpo_b2_rules.png
 - figures/grpo_b2_rules_400.png
